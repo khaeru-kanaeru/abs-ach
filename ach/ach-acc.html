@@ -1,0 +1,1458 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Achievement Monitoring System - ACCESSORIES</title>
+  <!-- Tailwind CSS & FontAwesome Icons -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <!-- Chart.js untuk Dashboard Insights -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
+      color: #1e293b;
+      -webkit-font-smoothing: antialiased;
+    }
+    .custom-scroll::-webkit-scrollbar {
+      height: 8px;
+      width: 8px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: #f8fafc;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 6px;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+    /* Outline Kolom Tanggal Hari Ini */
+    .outline-today-top {
+      border-top: 2.5px solid #2563eb !important;
+      border-left: 2.5px solid #2563eb !important;
+      border-right: 2.5px solid #2563eb !important;
+    }
+    .outline-today-mid-left {
+      border-left: 2.5px solid #2563eb !important;
+    }
+    .outline-today-mid-right {
+      border-right: 2.5px solid #2563eb !important;
+    }
+    .outline-today-bottom {
+      border-bottom: 2.5px solid #2563eb !important;
+    }
+    /* Angka Tabular Rata Lurus Vertikal */
+    .tabular-cell {
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum" 1;
+    }
+  </style>
+</head>
+<body class="h-screen w-screen overflow-hidden bg-slate-50 flex flex-col p-0 m-0">
+
+  <!-- Header Navigasi Atas -->
+  <header class="h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between shrink-0 select-none">
+    <div class="flex items-center space-x-3 w-64">
+      <div class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-sm shadow-sm">
+        <i class="fa-solid fa-chart-line"></i>
+      </div>
+      <div>
+        <h1 class="text-sm font-bold text-slate-800 tracking-tight leading-none">ACHIEVEMENT MONITORING</h1>
+        <p class="text-[11px] text-slate-500 mt-1 leading-none font-medium" id="lineHeaderBadge">Line: ACCESSORIES</p>
+      </div>
+    </div>
+
+    <!-- Segmented View Switcher (3 Tabs) -->
+    <div class="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-medium text-slate-600 border border-slate-200/70">
+      <button id="viewGridBtn" onclick="switchView('grid')" class="px-4 py-1.5 rounded-lg bg-white shadow-sm text-slate-800 font-semibold transition-all">
+        <i class="fa-solid fa-table-cells mr-2 text-blue-600"></i>Sheet Grid
+      </button>
+      <button id="viewChartBtn" onclick="switchView('charts')" class="px-4 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all">
+        <i class="fa-solid fa-chart-pie mr-2 text-indigo-600"></i>Insights & Grafik
+      </button>
+      <button id="viewDossierBtn" onclick="switchView('dossier')" class="px-4 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all">
+        <i class="fa-solid fa-folder-open mr-2 text-emerald-600"></i>Dossier MP
+      </button>
+    </div>
+
+    <div class="w-64 flex justify-end"></div>
+  </header>
+
+  <!-- Toolbar Operasional & Filter -->
+  <section id="mainToolbar" class="px-6 py-3 bg-white border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
+    
+    <!-- Filter Sisi Kiri -->
+    <div class="flex items-center gap-3">
+      <!-- Selector Metrik -->
+      <div class="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-medium text-slate-600 border border-slate-200/60">
+        <button id="btnMetricAll" onclick="setMetric('ALL')" class="px-3 py-1.5 rounded-lg font-bold bg-white text-blue-600 shadow-sm transition-all">ALL</button>
+        <button id="btnMetricOutput" onclick="setMetric('OUTPUT')" class="px-3 py-1.5 rounded-lg transition-all hover:text-slate-900">Output</button>
+        <button id="btnMetricWos" onclick="setMetric('WOS')" class="px-3 py-1.5 rounded-lg transition-all hover:text-slate-900">WOS</button>
+        <button id="btnMetricDowntime" onclick="setMetric('DOWNTIME')" class="px-3 py-1.5 rounded-lg transition-all hover:text-slate-900">Downtime</button>
+      </div>
+
+      <div class="h-6 w-px bg-slate-200"></div>
+
+      <!-- Shift Selector -->
+      <div class="relative">
+        <select id="shiftFilter" onchange="onShiftChange()" class="h-10 appearance-none bg-slate-50 hover:bg-white border border-slate-200 text-slate-700 text-xs font-semibold pl-3.5 pr-9 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all cursor-pointer">
+          <option value="ALL">All Shift (A & B)</option>
+          <option value="Shift A" selected>Shift A</option>
+          <option value="Shift B">Shift B</option>
+          <option value="Non-shift">Non-shift</option>
+        </select>
+        <i class="fa-solid fa-chevron-down absolute right-3 top-3.5 text-[10px] text-slate-400 pointer-events-none"></i>
+      </div>
+
+      <!-- Custom Month Picker Popover -->
+      <div class="relative" id="monthPickerWrapper">
+        <button type="button" onclick="toggleMonthPickerPopover(event)" class="h-10 bg-slate-50 hover:bg-white border border-slate-200 text-slate-700 text-xs font-semibold px-4 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 flex items-center space-x-2.5 transition-all cursor-pointer">
+          <i class="fa-regular fa-calendar text-slate-400 text-xs"></i>
+          <span id="monthPickerLabel">November 2026</span>
+          <i class="fa-solid fa-chevron-down text-[10px] text-slate-400"></i>
+        </button>
+
+        <div id="monthPickerPopover" class="hidden absolute left-0 mt-2 w-64 bg-white rounded-2xl shadow-xl border border-slate-200 p-3.5 z-50 select-none">
+          <div class="flex items-center justify-between mb-3 px-1">
+            <button type="button" onclick="changePickerYear(-1, event)" class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-500 flex items-center justify-center text-xs transition-colors">
+              <i class="fa-solid fa-chevron-left"></i>
+            </button>
+            <span id="pickerYearDisplay" class="text-xs font-bold text-slate-800">2026</span>
+            <button type="button" onclick="changePickerYear(1, event)" class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-500 flex items-center justify-center text-xs transition-colors">
+              <i class="fa-solid fa-chevron-right"></i>
+            </button>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5" id="monthGridContainer"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Action Buttons Sisi Kanan (Tombol Edit & Input Dipisah) -->
+    <div class="flex items-center gap-2.5">
+      <button onclick="openMpManagementModal()" class="h-10 px-4 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold shadow-sm transition-all flex items-center space-x-2">
+        <i class="fa-solid fa-users-gear text-slate-500"></i>
+        <span>Manajemen MP</span>
+      </button>
+
+      <button onclick="exportToCSV()" class="h-10 px-4 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold shadow-sm transition-all flex items-center space-x-2">
+        <i class="fa-solid fa-file-excel text-emerald-600"></i>
+        <span>Ekspor CSV</span>
+      </button>
+
+      <div class="h-6 w-px bg-slate-200 mx-0.5"></div>
+
+      <button onclick="openInputModal('edit')" class="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold shadow-sm transition-all flex items-center space-x-2">
+        <i class="fa-solid fa-clock-rotate-left text-slate-500"></i>
+        <span>Edit Achievement</span>
+      </button>
+
+      <button onclick="openInputModal('input')" class="h-10 px-5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition-all flex items-center space-x-2">
+        <i class="fa-solid fa-pen-to-square text-sm"></i>
+        <span>Input Achievement</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- CONTENT VIEW 1: Sheet Grid Table -->
+  <main id="viewGrid" class="flex-1 flex flex-col overflow-hidden bg-white">
+    <div class="flex-1 overflow-auto custom-scroll relative">
+      <table id="achievementTable" class="w-max table-fixed border-collapse border-spacing-0 text-left">
+        <thead id="tableHeader" class="bg-slate-50 sticky top-0 z-30 select-none text-[11px] font-semibold text-slate-500 tracking-wider"></thead>
+        <tbody id="tableBody" class="divide-y divide-slate-100 text-xs"></tbody>
+        <tfoot id="tableFooter" class="sticky bottom-0 z-30 bg-slate-50 border-t border-slate-200 font-bold text-xs select-none"></tfoot>
+      </table>
+    </div>
+
+    <!-- Status Footer Bar -->
+    <footer class="h-10 bg-white border-t border-slate-200 px-6 flex items-center justify-between text-xs text-slate-500 shrink-0">
+      <div class="flex items-center space-x-4">
+        <span>Total Manpower: <strong id="footerTotalMP" class="text-slate-800">0</strong></span>
+        <span class="text-slate-300">|</span>
+        <span id="footerMetricIndicator">Metrik: <strong class="text-blue-600 font-bold">ALL (Out, WOS, DT)</strong></span>
+      </div>
+      <div></div>
+    </footer>
+  </main>
+
+  <!-- CONTENT VIEW 2: Upgraded Dashboard Insights -->
+  <main id="viewCharts" class="flex-1 p-6 overflow-y-auto bg-slate-50 hidden">
+    <div class="max-w-7xl mx-auto space-y-6">
+      <!-- 4 KPI Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between">
+          <div>
+            <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Total Output (Pcs)</div>
+            <div class="text-2xl font-bold text-blue-600 tabular-cell" id="kpiTotalOutput">0</div>
+            <div class="text-[11px] text-slate-400 mt-1">Akumulasi produksi fisik</div>
+          </div>
+          <div class="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-lg">
+            <i class="fa-solid fa-boxes-stacked"></i>
+          </div>
+        </div>
+        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between">
+          <div>
+            <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Total WOS (Qty)</div>
+            <div class="text-2xl font-bold text-indigo-600 tabular-cell" id="kpiTotalWos">0</div>
+            <div class="text-[11px] text-slate-400 mt-1">Akumulasi standar kuantitas</div>
+          </div>
+          <div class="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-lg">
+            <i class="fa-solid fa-bullseye"></i>
+          </div>
+        </div>
+        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between">
+          <div>
+            <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Rasio Output vs WOS</div>
+            <div class="text-2xl font-bold text-emerald-600 tabular-cell" id="kpiEffRatio">0%</div>
+            <div class="text-[11px] text-slate-400 mt-1">Pencapaian terhadap standar</div>
+          </div>
+          <div class="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-lg">
+            <i class="fa-solid fa-gauge-high"></i>
+          </div>
+        </div>
+        <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between">
+          <div>
+            <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Total Downtime (Menit)</div>
+            <div class="text-2xl font-bold text-rose-600 tabular-cell" id="kpiTotalDowntime">0</div>
+            <div class="text-[11px] text-slate-400 mt-1">Akumulasi stop line</div>
+          </div>
+          <div class="w-11 h-11 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center text-lg">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+          </div>
+        </div>
+      </div>
+
+      <!-- Charts Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div class="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm">
+          <h3 class="text-xs font-bold text-slate-800 uppercase tracking-wider mb-1">Tren Harian Output vs WOS (Qty)</h3>
+          <p class="text-[11px] text-slate-400 mb-4">Perbandingan produksi harian terhadap target kuantitas</p>
+          <div class="h-72"><canvas id="chartOutputWos"></canvas></div>
+        </div>
+        <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm">
+          <h3 class="text-xs font-bold text-slate-800 uppercase tracking-wider mb-1">Distribusi Downtime Harian</h3>
+          <p class="text-[11px] text-slate-400 mb-4">Akumulasi kendala dalam menit</p>
+          <div class="h-72"><canvas id="chartDowntime"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Top Performer Chart -->
+      <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm">
+        <h3 class="text-xs font-bold text-slate-800 uppercase tracking-wider mb-1">Top 10 Output Manpower Bulan Ini</h3>
+        <p class="text-[11px] text-slate-400 mb-4">Peringkat akumulasi output tertinggi per operator</p>
+        <div class="h-64"><canvas id="chartTopPerformers"></canvas></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- CONTENT VIEW 3: Dossier Manpower (Rekap Rentang Tanggal & Export Excel) -->
+  <main id="viewDossier" class="flex-1 flex flex-col overflow-hidden bg-slate-50 hidden">
+    <!-- Dossier Filter Bar -->
+    <div class="px-6 py-4 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 shrink-0">
+      <div class="flex items-center flex-wrap gap-3">
+        <div class="flex items-center space-x-2 bg-slate-50 border border-slate-200 rounded-xl px-3 h-10">
+          <span class="text-[11px] font-bold text-slate-500 uppercase">Dari:</span>
+          <input type="date" id="dossierStartDate" onchange="renderDossierTable()" class="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none">
+        </div>
+        <div class="flex items-center space-x-2 bg-slate-50 border border-slate-200 rounded-xl px-3 h-10">
+          <span class="text-[11px] font-bold text-slate-500 uppercase">Sampai:</span>
+          <input type="date" id="dossierEndDate" onchange="renderDossierTable()" class="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none">
+        </div>
+        <select id="dossierShiftFilter" onchange="renderDossierTable()" class="h-10 bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3.5 rounded-xl focus:outline-none">
+          <option value="ALL">Semua Shift</option>
+          <option value="Shift A">Shift A</option>
+          <option value="Shift B">Shift B</option>
+          <option value="Non-shift">Non-shift</option>
+        </select>
+        <div class="relative">
+          <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-3.5 text-slate-400 text-xs"></i>
+          <input type="text" id="dossierSearch" oninput="renderDossierTable()" placeholder="Cari Manpower..." class="h-10 text-xs bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3.5 w-48 focus:outline-none">
+        </div>
+      </div>
+
+      <button onclick="exportDossierToExcel()" class="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center space-x-2">
+        <i class="fa-solid fa-file-excel text-sm"></i>
+        <span>Ekspor Dossier Excel (.xls)</span>
+      </button>
+    </div>
+
+    <!-- Dossier Summary Cards -->
+    <div class="px-6 pt-5 pb-2 grid grid-cols-2 sm:grid-cols-4 gap-4 shrink-0">
+      <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm">
+        <div class="text-[10px] font-bold text-slate-400 uppercase">Rata-Rata Output / Hari</div>
+        <div class="text-lg font-bold text-blue-600 mt-0.5 tabular-cell" id="dossierDailyAvgOut">0 Pcs/Hr</div>
+      </div>
+      <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm">
+        <div class="text-[10px] font-bold text-slate-400 uppercase">Rata-Rata Output / Minggu</div>
+        <div class="text-lg font-bold text-indigo-600 mt-0.5 tabular-cell" id="dossierWeeklyAvgOut">0 Pcs/Mgg</div>
+      </div>
+      <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm">
+        <div class="text-[10px] font-bold text-slate-400 uppercase">Rasio Pencapaian (Out/WOS)</div>
+        <div class="text-lg font-bold text-emerald-600 mt-0.5 tabular-cell" id="dossierAchRatio">0%</div>
+      </div>
+      <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm">
+        <div class="text-[10px] font-bold text-slate-400 uppercase">Rasio Downtime / Hari</div>
+        <div class="text-lg font-bold text-rose-600 mt-0.5 tabular-cell" id="dossierDailyAvgDt">0 Mnt/Hr</div>
+      </div>
+    </div>
+
+    <!-- Dossier Data Table -->
+    <div class="flex-1 p-6 pt-3 overflow-hidden flex flex-col">
+      <div class="flex-1 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-auto custom-scroll">
+        <table id="dossierTable" class="w-full border-collapse text-left">
+          <thead class="bg-slate-50 sticky top-0 z-10 text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
+            <tr>
+              <th class="px-4 py-3 text-center w-12">No</th>
+              <th class="px-4 py-3 w-36">NIK</th>
+              <th class="px-4 py-3">Nama Manpower</th>
+              <th class="px-4 py-3 w-28">Shift</th>
+              <th class="px-4 py-3 text-center w-24">Hari Kerja</th>
+              <th class="px-4 py-3 text-right w-28 bg-blue-50/40 text-blue-800">Total Output</th>
+              <th class="px-4 py-3 text-right w-28 bg-indigo-50/40 text-indigo-800">Total WOS</th>
+              <th class="px-4 py-3 text-right w-28 bg-rose-50/40 text-rose-800">Total DT (Mnt)</th>
+              <th class="px-4 py-3 text-right w-28">Rata2 / Hari</th>
+              <th class="px-4 py-3 text-right w-28">Rata2 / Minggu</th>
+              <th class="px-4 py-3 text-center w-28">Rasio Out/WOS</th>
+            </tr>
+          </thead>
+          <tbody id="dossierTableBody" class="divide-y divide-slate-100 text-xs tabular-cell"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <!-- MODAL: Input / Edit Achievement -->
+  <div id="inputModal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4 hidden">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]">
+      
+      <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h2 class="text-sm font-bold text-slate-800" id="achievementModalTitle">Input Achievement Produksi</h2>
+          <p class="text-[11px] text-slate-500 mt-0.5">Input nilai Output, WOS (Qty), dan Downtime harian</p>
+        </div>
+        <button onclick="closeInputModal()" class="w-8 h-8 rounded-full bg-slate-200/70 hover:bg-slate-200 text-slate-600 flex items-center justify-center text-xs transition-all">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="p-5 bg-slate-50/50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div>
+          <label class="text-[11px] font-bold text-slate-600 uppercase tracking-wider">Tanggal Kerja</label>
+          <input type="date" id="modalDate" onchange="onModalDateChange()" class="mt-1.5 w-full h-10 bg-white border border-slate-200 text-xs font-semibold px-3 rounded-xl shadow-sm focus:ring-2 focus:ring-blue-500/20 focus:outline-none">
+        </div>
+        <div>
+          <label class="text-[11px] font-bold text-slate-600 uppercase tracking-wider">Shift Penempatan</label>
+          <select id="modalShift" onchange="renderModalMpList()" class="mt-1.5 w-full h-10 bg-white border border-slate-200 text-xs font-semibold px-3 rounded-xl shadow-sm focus:ring-2 focus:ring-blue-500/20 focus:outline-none">
+            <option value="Shift A">Shift A</option>
+            <option value="Shift B">Shift B</option>
+            <option value="Non-shift">Non-shift</option>
+          </select>
+        </div>
+        <div>
+          <label class="text-[11px] font-bold text-slate-600 uppercase tracking-wider">Cari Manpower</label>
+          <input type="text" id="modalSearch" oninput="filterModalMpList()" placeholder="Ketik nama / NIK..." class="mt-1.5 w-full h-10 bg-white border border-slate-200 text-xs px-3.5 rounded-xl shadow-sm focus:ring-2 focus:ring-blue-500/20 focus:outline-none">
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-5 custom-scroll space-y-2.5 max-h-[50vh]" id="modalMpContainer"></div>
+
+      <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end space-x-3">
+        <button onclick="closeInputModal()" class="h-10 px-5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-all">Batal</button>
+        <button onclick="saveModalAchievements()" class="h-10 px-6 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-500/20 flex items-center space-x-2 transition-all">
+          <i class="fa-solid fa-cloud-arrow-up"></i>
+          <span>Simpan Nilai</span>
+        </button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- MODAL: Manajemen Manpower -->
+  <div id="mpManagementModal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4 hidden">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[85vh]">
+      
+      <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between select-none">
+        <div class="flex items-center space-x-3">
+          <div class="w-8 h-8 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center text-sm font-bold">
+            <i class="fa-solid fa-users-gear"></i>
+          </div>
+          <div>
+            <h2 class="text-sm font-bold text-slate-800">Manajemen Manpower Line</h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">Kelola daftar karyawan di line <span id="modalActiveLineTitle" class="font-bold text-slate-600">ACCESSORIES</span></p>
+          </div>
+        </div>
+        <button onclick="closeMpManagementModal()" class="w-8 h-8 rounded-full bg-slate-200/70 hover:bg-slate-200 text-slate-600 flex items-center justify-center text-xs transition-all">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="px-6 pt-3 pb-2.5 bg-white border-b border-slate-200 flex items-center justify-between">
+        <div class="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-medium text-slate-600">
+          <button id="mpTabCurrentBtn" onclick="switchMpSubTab('current')" class="px-3.5 py-1.5 rounded-lg bg-white shadow-sm text-slate-800 font-semibold transition-all">
+            Manpower Line Ini
+          </button>
+          <button id="mpTabGdocsBtn" onclick="switchMpSubTab('gdocs')" class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center space-x-1.5">
+            <i class="fa-solid fa-cloud-arrow-down text-blue-500 text-[11px]"></i>
+            <span>Tarik dari Database MP</span>
+          </button>
+        </div>
+        <button onclick="syncFromGoogleSheetsMaster()" class="text-xs text-blue-600 hover:text-blue-800 font-semibold flex items-center space-x-1.5">
+          <i class="fa-solid fa-arrows-rotate text-[11px]"></i>
+          <span>Refresh Database</span>
+        </button>
+      </div>
+
+      <div id="deleteConfirmBanner" class="p-3.5 bg-rose-50 border-b border-rose-200 flex items-center justify-between hidden">
+        <div class="flex items-center space-x-2 text-rose-800 text-xs">
+          <i class="fa-solid fa-triangle-exclamation text-rose-500 text-sm"></i>
+          <span>Keluarkan <strong id="deleteTargetName"></strong> dari line ini? Data nilai tidak dihapus.</span>
+        </div>
+        <div class="flex items-center space-x-2">
+          <button onclick="cancelDeleteMp()" class="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-800 font-medium">Batal</button>
+          <button onclick="executeDeleteMp()" class="px-3.5 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-sm">Keluarkan</button>
+        </div>
+      </div>
+
+      <div id="mpSubTabCurrent" class="flex-1 flex flex-col overflow-hidden p-5">
+        <div class="flex items-center justify-between mb-3.5 gap-3">
+          <div class="relative flex-1">
+            <input type="text" id="currentMpSearch" oninput="filterCurrentMpList()" placeholder="Cari nama / NIK..." class="w-full h-10 bg-slate-50 border border-slate-200 text-xs pl-9 pr-3.5 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20">
+            <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-3.5 text-xs text-slate-400"></i>
+          </div>
+          <select id="currentMpShiftFilter" onchange="filterCurrentMpList()" class="h-10 bg-slate-50 border border-slate-200 text-xs font-semibold px-3.5 rounded-xl focus:outline-none">
+            <option value="ALL">Semua Shift</option>
+            <option value="Shift A">Shift A</option>
+            <option value="Shift B">Shift B</option>
+            <option value="Non-shift">Non-shift</option>
+          </select>
+        </div>
+        <div class="flex-1 overflow-y-auto custom-scroll space-y-2 pr-1 max-h-[48vh]" id="currentMpContainer"></div>
+      </div>
+
+      <div id="mpSubTabGdocs" class="flex-1 flex flex-col overflow-hidden p-5 hidden">
+        <div class="mb-3.5">
+          <div class="relative">
+            <input type="text" id="gdocsMpSearch" oninput="filterGdocsMpList()" placeholder="Cari di Database MP..." class="w-full h-10 bg-slate-50 border border-slate-200 text-xs pl-9 pr-3.5 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20">
+            <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-3.5 text-xs text-slate-400"></i>
+          </div>
+        </div>
+        <div class="flex-1 overflow-y-auto custom-scroll space-y-2 pr-1 max-h-[48vh]" id="gdocsMpContainer"></div>
+      </div>
+
+      <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end">
+        <button onclick="closeMpManagementModal()" class="h-9 px-5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold transition-all">Tutup</button>
+      </div>
+
+    </div>
+  </div>
+
+  <script>
+
+    const ACTIVE_LINE = "ACCESSORIES";
+    
+    // URL WEB APP GOOGLE APPS SCRIPT ACHIEVEMENTS ANDA:
+    const GOOGLE_SHEETS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxK0c7XqtHmevfEWCbshBWm_I_SE5wEBPCR0-Z2tpVAaRcuAWPGIpPbBbvQS9YNruWRig/exec";
+
+    // Application State
+    let currentMetric = "ALL";
+    let currentShift = "Shift A";
+    let currentYear = new Date().getFullYear();
+    let currentMonth = new Date().getMonth() + 1;
+
+    let masterManpowerPool = [];
+    let lineManpowerList = [];
+    let achievementData = { OUTPUT: {}, WOS: {}, DOWNTIME: {} };
+    let pendingDeleteNik = null;
+
+    // Custom Month Picker Logic
+    let pickerYear = currentYear;
+    const MONTH_LABELS = [
+      "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+      "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+    ];
+    const MONTH_SHORT = [
+      "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+      "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
+    ];
+
+    function updateMonthPickerButtonLabel() {
+      const labelEl = document.getElementById('monthPickerLabel');
+      if (labelEl) {
+        labelEl.innerText = `${MONTH_LABELS[currentMonth - 1]} ${currentYear}`;
+      }
+    }
+
+    function toggleMonthPickerPopover(e) {
+      if (e) e.stopPropagation();
+      const popover = document.getElementById('monthPickerPopover');
+      if (popover.classList.contains('hidden')) {
+        pickerYear = currentYear;
+        renderMonthPickerGrid();
+        popover.classList.remove('hidden');
+      } else {
+        popover.classList.add('hidden');
+      }
+    }
+
+    function changePickerYear(delta, e) {
+      if (e) e.stopPropagation();
+      pickerYear += delta;
+      renderMonthPickerGrid();
+    }
+
+    function renderMonthPickerGrid() {
+      document.getElementById('pickerYearDisplay').innerText = pickerYear;
+      const container = document.getElementById('monthGridContainer');
+      container.innerHTML = '';
+
+      MONTH_SHORT.forEach((name, idx) => {
+        const m = idx + 1;
+        const isSelected = (pickerYear === currentYear && m === currentMonth);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.innerText = name;
+        btn.className = isSelected
+          ? "h-9 rounded-xl text-xs font-bold bg-blue-600 text-white shadow-sm transition-all"
+          : "h-9 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-all";
+
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          selectPickerMonth(pickerYear, m);
+        };
+        container.appendChild(btn);
+      });
+    }
+
+    function selectPickerMonth(year, month) {
+      currentYear = year;
+      currentMonth = month;
+      updateMonthPickerButtonLabel();
+      document.getElementById('monthPickerPopover').classList.add('hidden');
+      renderTable();
+      if (GOOGLE_SHEETS_SCRIPT_URL) fetchAchievementsFromGoogleSheets();
+    }
+
+    document.addEventListener('click', function(e) {
+      const wrapper = document.getElementById('monthPickerWrapper');
+      const popover = document.getElementById('monthPickerPopover');
+      if (wrapper && !wrapper.contains(e.target) && popover) {
+        popover.classList.add('hidden');
+      }
+    });
+
+    function isLineMatch(itemLine, targetLine) {
+      const a = (itemLine || "").toUpperCase().replace(/^LINE\s+/, '').trim();
+      const b = (targetLine || "").toUpperCase().replace(/^LINE\s+/, '').trim();
+      if (b === "JOINT" && (a === "JOINT" || a === "JOINTING")) return true;
+      return a === b || a.includes(b) || b.includes(a);
+    }
+
+    function getActiveManpower() {
+      return lineManpowerList.filter(mp => {
+        if (currentShift !== "ALL" && mp.shift !== currentShift) return false;
+        return true;
+      });
+    }
+
+    window.onload = function() {
+      document.getElementById('lineHeaderBadge').innerText = `Line: ${ACTIVE_LINE}`;
+      document.getElementById('modalActiveLineTitle').innerText = ACTIVE_LINE;
+
+      const today = new Date();
+      updateMonthPickerButtonLabel();
+      document.getElementById('modalDate').value = today.toISOString().split('T')[0];
+
+      const savedMaster = localStorage.getItem(`master_mp_pool_global`);
+      if (savedMaster) {
+        try { masterManpowerPool = JSON.parse(savedMaster); } catch(e){}
+      }
+
+      const savedLineMp = localStorage.getItem(`line_mp_${ACTIVE_LINE}`);
+      if (savedLineMp) {
+        try { lineManpowerList = JSON.parse(savedLineMp); } catch(e){}
+      } else {
+        initDefaultLineManpower();
+      }
+
+      const savedAch = localStorage.getItem(`achievements_${ACTIVE_LINE}`);
+      if (savedAch) {
+        try { achievementData = JSON.parse(savedAch); } catch(e){}
+      }
+
+      // Default range tanggal Dossier (Tgl 1 s/d hari ini)
+      const yyyy = today.getFullYear();
+      const mm = String(today.getMonth() + 1).padStart(2, '0');
+      const dd = String(today.getDate()).padStart(2, '0');
+      document.getElementById('dossierStartDate').value = `${yyyy}-${mm}-01`;
+      document.getElementById('dossierEndDate').value = `${yyyy}-${mm}-${dd}`;
+
+      renderTable();
+
+      if (GOOGLE_SHEETS_SCRIPT_URL) {
+        syncFromGoogleSheetsMaster();
+      }
+    };
+
+    function initDefaultLineManpower() {
+      lineManpowerList = masterManpowerPool.filter(mp => {
+        const isDirect = (mp.proses || "").toUpperCase().trim() === "DIRECT";
+        if (!isDirect) return false;
+
+        if (ACTIVE_LINE === "ACCESSORIES") {
+          return isLineMatch(mp.line, "CRIMPING") && mp.section.toLowerCase().includes("acc");
+        } else if (ACTIVE_LINE === "CRIMPING") {
+          return isLineMatch(mp.line, "CRIMPING") && !mp.section.toLowerCase().includes("acc");
+        } else {
+          return isLineMatch(mp.line, ACTIVE_LINE);
+        }
+      });
+      localStorage.setItem(`line_mp_${ACTIVE_LINE}`, JSON.stringify(lineManpowerList));
+    }
+
+    function syncFromGoogleSheetsMaster() {
+      if (!GOOGLE_SHEETS_SCRIPT_URL) return;
+
+      fetch(`${GOOGLE_SHEETS_SCRIPT_URL}?action=getManpower`)
+        .then(res => res.json())
+        .then(res => {
+          if (res.success && res.data && res.data.length > 0) {
+            masterManpowerPool = res.data;
+            localStorage.setItem(`master_mp_pool_global`, JSON.stringify(masterManpowerPool));
+
+            if (lineManpowerList.length === 0) {
+              initDefaultLineManpower();
+            } else {
+              lineManpowerList = lineManpowerList.map(localMp => {
+                const found = masterManpowerPool.find(m => m.nik === localMp.nik);
+                return found ? { ...localMp, name: found.name, section: found.section, proses: found.proses } : localMp;
+              }).filter(m => (m.proses || "").toUpperCase().trim() === "DIRECT");
+              localStorage.setItem(`line_mp_${ACTIVE_LINE}`, JSON.stringify(lineManpowerList));
+            }
+
+            renderTable();
+            renderMpManagementList();
+            renderGdocsPoolList();
+            fetchAchievementsFromGoogleSheets();
+          } else {
+            fetchAchievementsFromGoogleSheets();
+          }
+        })
+        .catch(err => {
+          console.warn("Offline, menggunakan cache lokal:", err);
+          fetchAchievementsFromGoogleSheets();
+        });
+    }
+
+    function fetchAchievementsFromGoogleSheets() {
+      if (!GOOGLE_SHEETS_SCRIPT_URL) return;
+      const url = `${GOOGLE_SHEETS_SCRIPT_URL}?year=${currentYear}&month=${currentMonth}&line=${ACTIVE_LINE}`;
+
+      fetch(url)
+        .then(res => res.json())
+        .then(res => {
+          if (res.success && res.achievements) {
+            achievementData = res.achievements;
+            localStorage.setItem(`achievements_${ACTIVE_LINE}`, JSON.stringify(achievementData));
+            renderTable();
+          } else if (res.data) {
+            const parsed = { OUTPUT: {}, WOS: {}, DOWNTIME: {} };
+            Object.keys(res.data).forEach(k => {
+              const match = k.match(/_MP_([^_]+)_(\d+)$/);
+              if (match) {
+                const nik = match[1];
+                const d = parseInt(match[2], 10);
+                if (!parsed.OUTPUT[nik]) parsed.OUTPUT[nik] = {};
+                if (!parsed.WOS[nik]) parsed.WOS[nik] = {};
+                if (!parsed.DOWNTIME[nik]) parsed.DOWNTIME[nik] = {};
+                if (res.data[k].output !== undefined) parsed.OUTPUT[nik][d] = res.data[k].output;
+                if (res.data[k].wos !== undefined) parsed.WOS[nik][d] = res.data[k].wos;
+                if (res.data[k].downtime !== undefined) parsed.DOWNTIME[nik][d] = res.data[k].downtime;
+              }
+            });
+            achievementData = parsed;
+            localStorage.setItem(`achievements_${ACTIVE_LINE}`, JSON.stringify(achievementData));
+            renderTable();
+          }
+        })
+        .catch(err => {
+          console.warn("Offline mode.");
+        });
+    }
+
+    function setMetric(metric) {
+      currentMetric = metric;
+      ['All', 'Output', 'Wos', 'Downtime'].forEach(m => {
+        const btn = document.getElementById(`btnMetric${m}`);
+        if (m.toUpperCase() === metric) {
+          btn.className = "px-3 py-1.5 rounded-lg font-bold bg-white text-blue-600 shadow-sm transition-all";
+        } else {
+          btn.className = "px-3 py-1.5 rounded-lg transition-all text-slate-600 hover:text-slate-900";
+        }
+      });
+
+      const labelMap = {
+        'ALL': 'ALL (Out, WOS, DT)',
+        'OUTPUT': 'Output (Pcs)',
+        'WOS': 'WOS (Qty)',
+        'DOWNTIME': 'Downtime (Menit)'
+      };
+      document.getElementById('footerMetricIndicator').innerHTML = `Metrik: <strong class="text-blue-600 font-bold">${labelMap[metric]}</strong>`;
+      renderTable();
+    }
+
+    function onShiftChange() {
+      currentShift = document.getElementById('shiftFilter').value;
+      renderTable();
+    }
+
+    function renderTable() {
+      const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
+      const today = new Date();
+      const isCurrentMonth = (today.getFullYear() === currentYear && (today.getMonth() + 1) === currentMonth);
+      const todayDate = isCurrentMonth ? today.getDate() : -1;
+
+      const mpList = getActiveManpower();
+      document.getElementById('footerTotalMP').innerText = mpList.length;
+
+      const thead = document.getElementById('tableHeader');
+      const tbody = document.getElementById('tableBody');
+      const tfoot = document.getElementById('tableFooter');
+
+      thead.innerHTML = '';
+      tbody.innerHTML = '';
+      tfoot.innerHTML = '';
+
+      const monthNames = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+      const mName = monthNames[currentMonth - 1];
+
+      // KONDISI 1: METRIK === 'ALL' (Sub-Kolom OUT, WOS, DT Simetris Fixed 60px)
+      if (currentMetric === "ALL") {
+        let hRow1 = `<tr class="h-9">
+          <th rowspan="2" class="sticky left-0 top-0 z-40 bg-slate-50 px-2 py-2 border-b border-r border-slate-200 w-[48px] min-w-[48px] max-w-[48px] text-center shadow-[1px_0_0_0_#e2e8f0]">NO</th>
+          <th rowspan="2" class="sticky left-[48px] top-0 z-40 bg-slate-50 px-3 py-2 border-b border-r border-slate-200 w-[144px] min-w-[144px] max-w-[144px] text-left shadow-[1px_0_0_0_#e2e8f0]">NIK</th>
+          <th rowspan="2" class="sticky left-[192px] top-0 z-40 bg-slate-50 px-4 py-2 border-b border-r border-slate-200 w-[224px] min-w-[224px] max-w-[224px] text-left shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)]">NAMA MANPOWER</th>`;
+
+        for (let d = 1; d <= daysInMonth; d++) {
+          const isToday = (d === todayDate);
+          const topClass = isToday 
+            ? "outline-today-top bg-blue-50/90 text-blue-700 font-bold" 
+            : "border-b border-r border-slate-200 bg-slate-50 text-slate-700";
+          hRow1 += `<th colspan="3" class="px-1 py-1.5 text-center text-xs tracking-tight w-[180px] min-w-[180px] max-w-[180px] ${topClass}">${d} ${mName}</th>`;
+        }
+        hRow1 += `<th colspan="3" class="px-2 py-1.5 border-b border-r border-slate-200 bg-slate-100 text-slate-700 font-bold text-center text-xs w-[216px] min-w-[216px] max-w-[216px]">TOTAL BULAN INI</th></tr>`;
+
+        let hRow2 = `<tr class="h-7">`;
+        for (let d = 1; d <= daysInMonth; d++) {
+          const isToday = (d === todayDate);
+          const leftBorder = isToday ? "outline-today-mid-left bg-blue-50/90 font-bold text-blue-800" : "border-r border-slate-100 bg-slate-50/70 text-slate-500";
+          const midBorder = isToday ? "bg-blue-50/90 font-bold text-blue-800" : "border-r border-slate-100 bg-slate-50/70 text-slate-500";
+          const rightBorder = isToday ? "outline-today-mid-right bg-blue-50/90 font-bold text-blue-800" : "border-r border-slate-200 bg-slate-50/70 text-slate-500";
+
+          hRow2 += `<th class="sticky top-9 z-30 px-1 py-1 border-b text-[10px] text-center w-[60px] min-w-[60px] max-w-[60px] ${leftBorder}">OUT</th>`;
+          hRow2 += `<th class="sticky top-9 z-30 px-1 py-1 border-b text-[10px] text-center w-[60px] min-w-[60px] max-w-[60px] ${midBorder}">WOS</th>`;
+          hRow2 += `<th class="sticky top-9 z-30 px-1 py-1 border-b text-[10px] text-center w-[60px] min-w-[60px] max-w-[60px] ${rightBorder}">DT</th>`;
+        }
+        hRow2 += `
+          <th class="sticky top-9 z-30 px-1 py-1 border-b border-r border-slate-200 bg-slate-100 text-[10px] font-bold text-slate-700 text-center w-[72px] min-w-[72px] max-w-[72px]">OUT</th>
+          <th class="sticky top-9 z-30 px-1 py-1 border-b border-r border-slate-200 bg-slate-100 text-[10px] font-bold text-slate-700 text-center w-[72px] min-w-[72px] max-w-[72px]">WOS</th>
+          <th class="sticky top-9 z-30 px-1 py-1 border-b border-r border-slate-200 bg-slate-100 text-[10px] font-bold text-slate-700 text-center w-[72px] min-w-[72px] max-w-[72px]">DT</th>
+        </tr>`;
+
+        thead.innerHTML = hRow1 + hRow2;
+
+        const dailyTotals = { out: {}, wos: {}, dt: {} };
+        for (let d = 1; d <= daysInMonth; d++) {
+          dailyTotals.out[d] = 0; dailyTotals.wos[d] = 0; dailyTotals.dt[d] = 0;
+        }
+
+        mpList.forEach((mp, idx) => {
+          let rowHtml = `<tr class="hover:bg-slate-50 transition-colors h-10">
+            <td class="sticky left-0 z-20 bg-white px-2 py-2 border-b border-r border-slate-200 w-[48px] min-w-[48px] max-w-[48px] text-center text-slate-400 font-mono tabular-cell shadow-[1px_0_0_0_#e2e8f0]">${idx + 1}</td>
+            <td class="sticky left-[48px] z-20 bg-white px-3 py-2 border-b border-r border-slate-200 w-[144px] min-w-[144px] max-w-[144px] font-mono tabular-cell text-slate-600 shadow-[1px_0_0_0_#e2e8f0] truncate">${mp.nik}</td>
+            <td class="sticky left-[192px] z-20 bg-white px-4 py-2 border-b border-r border-slate-200 w-[224px] min-w-[224px] max-w-[224px] font-medium text-slate-800 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] truncate">${mp.name}</td>`;
+
+          let sumOut = 0, sumWos = 0, sumDt = 0;
+
+          for (let d = 1; d <= daysInMonth; d++) {
+            const outVal = achievementData.OUTPUT[mp.nik]?.[d];
+            const wosVal = achievementData.WOS[mp.nik]?.[d];
+            const dtVal = achievementData.DOWNTIME[mp.nik]?.[d];
+
+            if (outVal !== undefined && outVal !== "") { sumOut += Number(outVal); dailyTotals.out[d] += Number(outVal); }
+            if (wosVal !== undefined && wosVal !== "") { sumWos += Number(wosVal); dailyTotals.wos[d] += Number(wosVal); }
+            if (dtVal !== undefined && dtVal !== "") { sumDt += Number(dtVal); dailyTotals.dt[d] += Number(dtVal); }
+
+            const isToday = (d === todayDate);
+            const leftCls = isToday ? "outline-today-mid-left bg-blue-50/20" : "border-r border-slate-100";
+            const midCls = isToday ? "bg-blue-50/20" : "border-r border-slate-100";
+            const rightCls = isToday ? "outline-today-mid-right bg-blue-50/20" : "border-r border-slate-200";
+
+            rowHtml += `<td class="px-1.5 py-1.5 border-b text-center text-xs tabular-cell w-[60px] min-w-[60px] max-w-[60px] font-semibold text-slate-800 ${leftCls}">${outVal !== undefined ? outVal.toLocaleString() : '-'}</td>`;
+            rowHtml += `<td class="px-1.5 py-1.5 border-b text-center text-xs tabular-cell w-[60px] min-w-[60px] max-w-[60px] font-medium text-indigo-700 ${midCls}">${wosVal !== undefined ? wosVal.toLocaleString() : '-'}</td>`;
+            rowHtml += `<td class="px-1.5 py-1.5 border-b text-center text-xs tabular-cell w-[60px] min-w-[60px] max-w-[60px] ${dtVal > 0 ? 'text-rose-600 font-bold bg-rose-50/50' : 'text-slate-400'} ${rightCls}">${dtVal !== undefined ? dtVal.toLocaleString() : '-'}</td>`;
+          }
+
+          rowHtml += `
+            <td class="px-2 py-1.5 border-b border-r border-slate-100 bg-slate-50 text-center font-bold tabular-cell w-[72px] min-w-[72px] max-w-[72px] text-slate-800">${sumOut.toLocaleString()}</td>
+            <td class="px-2 py-1.5 border-b border-r border-slate-100 bg-slate-50 text-center font-bold tabular-cell w-[72px] min-w-[72px] max-w-[72px] text-indigo-700">${sumWos.toLocaleString()}</td>
+            <td class="px-2 py-1.5 border-b border-r border-slate-200 bg-slate-50 text-center font-bold tabular-cell w-[72px] min-w-[72px] max-w-[72px] ${sumDt > 0 ? 'text-rose-600' : 'text-slate-500'}">${sumDt.toLocaleString()}</td>
+          </tr>`;
+          tbody.innerHTML += rowHtml;
+        });
+
+        let fRow = `<tr class="h-10">
+          <td colspan="3" class="sticky left-0 z-30 bg-slate-100 px-4 py-2 w-[416px] min-w-[416px] max-w-[416px] border-r border-slate-200 text-left font-bold text-slate-700 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)]">TOTAL AKUMULASI</td>`;
+        
+        let grandOut = 0, grandWos = 0, grandDt = 0;
+        for (let d = 1; d <= daysInMonth; d++) {
+          const isToday = (d === todayDate);
+          const leftCls = isToday ? "outline-today-mid-left outline-today-bottom bg-blue-100/70 text-blue-900" : "border-r border-slate-100 bg-slate-50 text-slate-700";
+          const midCls = isToday ? "outline-today-bottom bg-blue-100/70 text-blue-900" : "border-r border-slate-100 bg-slate-50 text-slate-700";
+          const rightCls = isToday ? "outline-today-mid-right outline-today-bottom bg-blue-100/70 text-rose-700" : "border-r border-slate-200 bg-slate-50 text-slate-700";
+
+          grandOut += dailyTotals.out[d]; grandWos += dailyTotals.wos[d]; grandDt += dailyTotals.dt[d];
+
+          fRow += `<td class="px-1 py-1 text-center text-[11px] font-bold tabular-cell w-[60px] min-w-[60px] max-w-[60px] ${leftCls}">${dailyTotals.out[d] ? dailyTotals.out[d].toLocaleString() : '-'}</td>`;
+          fRow += `<td class="px-1 py-1 text-center text-[11px] font-bold tabular-cell w-[60px] min-w-[60px] max-w-[60px] ${midCls}">${dailyTotals.wos[d] ? dailyTotals.wos[d].toLocaleString() : '-'}</td>`;
+          fRow += `<td class="px-1 py-1 text-center text-[11px] font-bold tabular-cell w-[60px] min-w-[60px] max-w-[60px] ${rightCls}">${dailyTotals.dt[d] ? dailyTotals.dt[d].toLocaleString() : '-'}</td>`;
+        }
+
+        fRow += `
+          <td class="px-2 py-1 text-center text-xs font-bold tabular-cell w-[72px] min-w-[72px] max-w-[72px] text-slate-900 bg-slate-200/80 border-r border-slate-200">${grandOut.toLocaleString()}</td>
+          <td class="px-2 py-1 text-center text-xs font-bold tabular-cell w-[72px] min-w-[72px] max-w-[72px] text-indigo-900 bg-slate-200/80 border-r border-slate-200">${grandWos.toLocaleString()}</td>
+          <td class="px-2 py-1 text-center text-xs font-bold tabular-cell w-[72px] min-w-[72px] max-w-[72px] text-rose-900 bg-slate-200/80 border-r border-slate-200">${grandDt.toLocaleString()}</td>
+        </tr>`;
+        tfoot.innerHTML = fRow;
+
+      // KONDISI 2: METRIK TUNGGAL (Fixed Width 68px)
+      } else {
+        let hRow = `<tr class="h-10">
+          <th class="sticky left-0 top-0 z-40 bg-slate-50 px-2 py-2 border-b border-r border-slate-200 w-[48px] min-w-[48px] max-w-[48px] text-center shadow-[1px_0_0_0_#e2e8f0]">NO</th>
+          <th class="sticky left-[48px] top-0 z-40 bg-slate-50 px-3 py-2 border-b border-r border-slate-200 w-[144px] min-w-[144px] max-w-[144px] text-left shadow-[1px_0_0_0_#e2e8f0]">NIK</th>
+          <th class="sticky left-[192px] top-0 z-40 bg-slate-50 px-4 py-2 border-b border-r border-slate-200 w-[224px] min-w-[224px] max-w-[224px] text-left shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)]">NAMA MANPOWER</th>`;
+
+        for (let d = 1; d <= daysInMonth; d++) {
+          const isToday = (d === todayDate);
+          const borderClass = isToday 
+            ? "outline-today-top bg-blue-50/90 text-blue-700 font-bold" 
+            : "border-b border-r border-slate-200 bg-slate-50 text-slate-700";
+          hRow += `<th class="px-1.5 py-2 text-center text-xs w-[68px] min-w-[68px] max-w-[68px] ${borderClass}">${d}</th>`;
+        }
+        hRow += `<th class="px-3 py-2 border-b border-r border-slate-200 bg-slate-100 text-slate-700 font-bold text-center text-xs w-[96px] min-w-[96px] max-w-[96px]">TOTAL</th></tr>`;
+        thead.innerHTML = hRow;
+
+        const dailyMetricTotals = {};
+        for (let d = 1; d <= daysInMonth; d++) dailyMetricTotals[d] = 0;
+
+        mpList.forEach((mp, idx) => {
+          let rowHtml = `<tr class="hover:bg-slate-50 transition-colors h-10">
+            <td class="sticky left-0 z-20 bg-white px-2 py-2 border-b border-r border-slate-200 w-[48px] min-w-[48px] max-w-[48px] text-center text-slate-400 font-mono tabular-cell shadow-[1px_0_0_0_#e2e8f0]">${idx + 1}</td>
+            <td class="sticky left-[48px] z-20 bg-white px-3 py-2 border-b border-r border-slate-200 w-[144px] min-w-[144px] max-w-[144px] font-mono tabular-cell text-slate-600 shadow-[1px_0_0_0_#e2e8f0] truncate">${mp.nik}</td>
+            <td class="sticky left-[192px] z-20 bg-white px-4 py-2 border-b border-r border-slate-200 w-[224px] min-w-[224px] max-w-[224px] font-medium text-slate-800 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] truncate">${mp.name}</td>`;
+
+          let sumVal = 0;
+          for (let d = 1; d <= daysInMonth; d++) {
+            const val = achievementData[currentMetric][mp.nik]?.[d];
+            if (val !== undefined && val !== "") {
+              sumVal += Number(val);
+              dailyMetricTotals[d] += Number(val);
+            }
+
+            const isToday = (d === todayDate);
+            const borderCls = isToday ? "outline-today-mid-left outline-today-mid-right bg-blue-50/20" : "border-r border-slate-100";
+            let valColor = "text-slate-700";
+            if (currentMetric === "DOWNTIME" && val > 0) valColor = "text-rose-600 font-bold bg-rose-50/50";
+            if (currentMetric === "OUTPUT" && val > 0) valColor = "text-slate-900 font-semibold";
+            if (currentMetric === "WOS" && val > 0) valColor = "text-indigo-700 font-semibold";
+
+            rowHtml += `<td class="px-1.5 py-1.5 border-b text-center text-xs tabular-cell w-[68px] min-w-[68px] max-w-[68px] ${borderCls} ${valColor}">${val !== undefined ? val.toLocaleString() : '-'}</td>`;
+          }
+
+          rowHtml += `<td class="px-3 py-1.5 border-b border-r border-slate-200 bg-slate-50 text-center font-bold tabular-cell w-[96px] min-w-[96px] max-w-[96px] text-slate-800">${sumVal.toLocaleString()}</td></tr>`;
+          tbody.innerHTML += rowHtml;
+        });
+
+        let fRow = `<tr class="h-10">
+          <td colspan="3" class="sticky left-0 z-30 bg-slate-100 px-4 py-2 w-[416px] min-w-[416px] max-w-[416px] border-r border-slate-200 text-left font-bold text-slate-700 shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)]">TOTAL AKUMULASI</td>`;
+        
+        let grandMetric = 0;
+        for (let d = 1; d <= daysInMonth; d++) {
+          const isToday = (d === todayDate);
+          const borderCls = isToday 
+            ? "outline-today-mid-left outline-today-mid-right outline-today-bottom bg-blue-100/70 text-blue-900" 
+            : "border-r border-slate-200 bg-slate-50 text-slate-700";
+          grandMetric += dailyMetricTotals[d];
+          fRow += `<td class="px-1.5 py-1 text-center text-xs font-bold tabular-cell w-[68px] min-w-[68px] max-w-[68px] ${borderCls}">${dailyMetricTotals[d] ? dailyMetricTotals[d].toLocaleString() : '-'}</td>`;
+        }
+        fRow += `<td class="px-3 py-1 text-center text-xs font-bold tabular-cell w-[96px] min-w-[96px] max-w-[96px] text-slate-900 bg-slate-200/80 border-r border-slate-200">${grandMetric.toLocaleString()}</td></tr>`;
+        tfoot.innerHTML = fRow;
+      }
+    }
+
+    // Modal Input & Edit (Mode Dipisah)
+    function openInputModal(mode = 'input') {
+      document.getElementById('achievementModalTitle').innerText = mode === 'edit' ? 'Edit / Koreksi Achievement' : 'Input Achievement Produksi';
+      document.getElementById('modalShift').value = currentShift === "ALL" ? "Shift A" : currentShift;
+      renderModalMpList();
+      document.getElementById('inputModal').classList.remove('hidden');
+    }
+
+    function closeInputModal() {
+      document.getElementById('inputModal').classList.add('hidden');
+    }
+
+    function onModalDateChange() {
+      renderModalMpList();
+    }
+
+    function renderModalMpList() {
+      const modalShift = document.getElementById('modalShift').value;
+      const dateVal = document.getElementById('modalDate').value;
+      if (!dateVal) return;
+      const day = parseInt(dateVal.split('-')[2]);
+
+      const list = lineManpowerList.filter(mp => mp.shift === modalShift);
+      const container = document.getElementById('modalMpContainer');
+      container.innerHTML = '';
+
+      if (list.length === 0) {
+        container.innerHTML = `<div class="p-6 text-center text-slate-400 text-xs">Tidak ada manpower terdaftar di ${modalShift}.</div>`;
+        return;
+      }
+
+      list.forEach(mp => {
+        const outVal = achievementData.OUTPUT[mp.nik]?.[day] ?? "";
+        const wosVal = achievementData.WOS[mp.nik]?.[day] ?? "";
+        const dtVal = achievementData.DOWNTIME[mp.nik]?.[day] ?? "";
+
+        const item = document.createElement('div');
+        item.className = "mp-modal-row flex items-center justify-between p-3 rounded-xl bg-slate-50 hover:bg-slate-100/80 border border-slate-200/70 transition-all";
+        item.setAttribute('data-name', mp.name.toLowerCase());
+        item.setAttribute('data-nik', mp.nik);
+        item.innerHTML = `
+          <div class="flex flex-col w-56">
+            <span class="text-xs font-bold text-slate-800 truncate">${mp.name}</span>
+            <span class="text-[10px] font-mono text-slate-400 mt-0.5">${mp.nik} &bull; ${mp.section || '-'}</span>
+          </div>
+          <div class="flex items-center space-x-2.5">
+            <input type="number" step="any" placeholder="Out (Pcs)" value="${outVal}" data-nik="${mp.nik}" data-name="${mp.name}" class="inp-out w-24 h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-center tabular-cell focus:ring-2 focus:ring-blue-500/20 focus:outline-none bg-white">
+            <input type="number" step="any" placeholder="WOS (Qty)" value="${wosVal}" data-nik="${mp.nik}" class="inp-wos w-24 h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-center tabular-cell text-indigo-700 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none bg-white">
+            <input type="number" step="any" placeholder="DT (Min)" value="${dtVal}" data-nik="${mp.nik}" class="inp-dt w-24 h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-center tabular-cell text-rose-600 focus:ring-2 focus:ring-rose-500/20 focus:outline-none bg-white">
+          </div>
+        `;
+        container.appendChild(item);
+      });
+    }
+
+    function filterModalMpList() {
+      const q = document.getElementById('modalSearch').value.toLowerCase();
+      document.querySelectorAll('.mp-modal-row').forEach(row => {
+        const name = row.getAttribute('data-name');
+        const nik = row.getAttribute('data-nik');
+        row.style.display = (name.includes(q) || nik.includes(q)) ? 'flex' : 'none';
+      });
+    }
+
+    function saveModalAchievements() {
+      const dateVal = document.getElementById('modalDate').value;
+      if (!dateVal) return alert("Pilih tanggal terlebih dahulu!");
+      const [y, m, d] = dateVal.split('-').map(Number);
+      const modalShift = document.getElementById('modalShift').value;
+
+      const records = [];
+      document.querySelectorAll('.mp-modal-row').forEach(row => {
+        const inpOut = row.querySelector('.inp-out');
+        const inpWos = row.querySelector('.inp-wos');
+        const inpDt = row.querySelector('.inp-dt');
+
+        const nik = inpOut.getAttribute('data-nik');
+        const name = inpOut.getAttribute('data-name');
+        const out = inpOut.value.trim();
+        const wos = inpWos.value.trim();
+        const dt = inpDt.value.trim();
+
+        if (out !== "" || wos !== "" || dt !== "") {
+          if (!achievementData.OUTPUT[nik]) achievementData.OUTPUT[nik] = {};
+          if (!achievementData.WOS[nik]) achievementData.WOS[nik] = {};
+          if (!achievementData.DOWNTIME[nik]) achievementData.DOWNTIME[nik] = {};
+
+          if (out !== "") achievementData.OUTPUT[nik][d] = Number(out);
+          if (wos !== "") achievementData.WOS[nik][d] = Number(wos);
+          if (dt !== "") achievementData.DOWNTIME[nik][d] = Number(dt);
+
+          records.push({
+            nik,
+            name,
+            shift: modalShift,
+            output: out !== "" ? Number(out) : 0,
+            wos: wos !== "" ? Number(wos) : 0,
+            downtime: dt !== "" ? Number(dt) : 0
+          });
+        }
+      });
+
+      localStorage.setItem(`achievements_${ACTIVE_LINE}`, JSON.stringify(achievementData));
+      renderTable();
+      closeInputModal();
+
+      if (GOOGLE_SHEETS_SCRIPT_URL) {
+        fetch(GOOGLE_SHEETS_SCRIPT_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: 'saveBatchAchievement',
+            year: y,
+            month: m,
+            day: d,
+            line: ACTIVE_LINE,
+            shift: modalShift,
+            entries: records,
+            records: records
+          })
+        }).catch(err => console.warn("Simpan offline:", err));
+      }
+    }
+
+    // Modal Manajemen Manpower
+    function openMpManagementModal() {
+      document.getElementById('mpManagementModal').classList.remove('hidden');
+      switchMpSubTab('current');
+      renderMpManagementList();
+      renderGdocsPoolList();
+    }
+
+    function closeMpManagementModal() {
+      document.getElementById('mpManagementModal').classList.add('hidden');
+      cancelDeleteMp();
+    }
+
+    function switchMpSubTab(tab) {
+      if (tab === 'current') {
+        document.getElementById('mpSubTabCurrent').classList.remove('hidden');
+        document.getElementById('mpSubTabGdocs').classList.add('hidden');
+        document.getElementById('mpTabCurrentBtn').className = "px-3.5 py-1.5 rounded-lg bg-white shadow-sm text-slate-800 font-semibold transition-all";
+        document.getElementById('mpTabGdocsBtn').className = "px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all flex items-center space-x-1.5";
+        renderMpManagementList();
+      } else {
+        document.getElementById('mpSubTabCurrent').classList.add('hidden');
+        document.getElementById('mpSubTabGdocs').classList.remove('hidden');
+        document.getElementById('mpTabCurrentBtn').className = "px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all";
+        document.getElementById('mpTabGdocsBtn').className = "px-3.5 py-1.5 rounded-lg bg-white shadow-sm text-slate-800 font-semibold transition-all flex items-center space-x-1.5";
+        renderGdocsPoolList();
+      }
+    }
+
+    function renderMpManagementList() {
+      const container = document.getElementById('currentMpContainer');
+      container.innerHTML = '';
+
+      if (lineManpowerList.length === 0) {
+        container.innerHTML = `<div class="p-6 text-center text-slate-400 text-xs">Belum ada manpower di line ini. Silakan tarik dari Database MP.</div>`;
+        return;
+      }
+
+      lineManpowerList.forEach(mp => {
+        const row = document.createElement('div');
+        row.className = "current-mp-item flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200/70 transition-all";
+        row.setAttribute('data-name', mp.name.toLowerCase());
+        row.setAttribute('data-nik', mp.nik);
+        row.setAttribute('data-shift', mp.shift);
+
+        row.innerHTML = `
+          <div class="flex items-center space-x-3">
+            <span class="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 font-bold text-xs flex items-center justify-center">${mp.shift === 'Shift A' ? 'A' : mp.shift === 'Shift B' ? 'B' : 'NS'}</span>
+            <div class="flex flex-col">
+              <span class="text-xs font-bold text-slate-800">${mp.name}</span>
+              <span class="text-[10px] font-mono text-slate-400">${mp.nik} &bull; ${mp.section || '-'}</span>
+            </div>
+          </div>
+          <button onclick="deleteMpPrompt('${mp.nik}', '${mp.name}')" class="px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50 rounded-lg transition-all flex items-center space-x-1.5 font-medium">
+            <i class="fa-regular fa-trash-can"></i>
+            <span>Hapus</span>
+          </button>
+        `;
+        container.appendChild(row);
+      });
+      filterCurrentMpList();
+    }
+
+    function filterCurrentMpList() {
+      const q = document.getElementById('currentMpSearch').value.toLowerCase();
+      const s = document.getElementById('currentMpShiftFilter').value;
+
+      document.querySelectorAll('.current-mp-item').forEach(el => {
+        const name = el.getAttribute('data-name');
+        const nik = el.getAttribute('data-nik');
+        const shift = el.getAttribute('data-shift');
+
+        const matchesQuery = name.includes(q) || nik.includes(q);
+        const matchesShift = (s === 'ALL' || shift === s);
+        el.style.display = (matchesQuery && matchesShift) ? 'flex' : 'none';
+      });
+    }
+
+    function deleteMpPrompt(nik, name) {
+      pendingDeleteNik = nik;
+      document.getElementById('deleteTargetName').innerText = name;
+      document.getElementById('deleteConfirmBanner').classList.remove('hidden');
+    }
+
+    function cancelDeleteMp() {
+      pendingDeleteNik = null;
+      document.getElementById('deleteConfirmBanner').classList.add('hidden');
+    }
+
+    function executeDeleteMp() {
+      if (!pendingDeleteNik) return;
+      lineManpowerList = lineManpowerList.filter(m => m.nik !== pendingDeleteNik);
+      localStorage.setItem(`line_mp_${ACTIVE_LINE}`, JSON.stringify(lineManpowerList));
+      cancelDeleteMp();
+      renderMpManagementList();
+      renderTable();
+    }
+
+    function renderGdocsPoolList() {
+      const container = document.getElementById('gdocsMpContainer');
+      container.innerHTML = '';
+
+      const existingNiks = new Set(lineManpowerList.map(m => m.nik));
+      const pool = masterManpowerPool.filter(m => {
+        const isDirect = (m.proses || "").toUpperCase().trim() === "DIRECT";
+        return isDirect && !existingNiks.has(m.nik);
+      });
+
+      if (pool.length === 0) {
+        container.innerHTML = `<div class="p-6 text-center text-slate-400 text-xs">Semua manpower DIRECT dari Database MP sudah terdaftar di line ini.</div>`;
+        return;
+      }
+
+      pool.forEach(mp => {
+        const row = document.createElement('div');
+        row.className = "gdocs-mp-item flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200/70 transition-all";
+        row.setAttribute('data-name', mp.name.toLowerCase());
+        row.setAttribute('data-nik', mp.nik);
+
+        row.innerHTML = `
+          <div class="flex flex-col">
+            <span class="text-xs font-bold text-slate-800">${mp.name}</span>
+            <span class="text-[10px] text-slate-400 font-mono mt-0.5">${mp.nik} &bull; ${mp.line} &bull; ${mp.section || '-'}</span>
+          </div>
+          <div class="flex items-center space-x-2.5">
+            <select id="sel_shift_${mp.nik}" class="h-9 bg-white border border-slate-200 text-xs font-semibold px-2.5 rounded-lg focus:outline-none">
+              <option value="Shift A" ${mp.shift === 'Shift A' ? 'selected' : ''}>Shift A</option>
+              <option value="Shift B" ${mp.shift === 'Shift B' ? 'selected' : ''}>Shift B</option>
+              <option value="Non-shift" ${mp.shift === 'Non-shift' ? 'selected' : ''}>Non-shift</option>
+            </select>
+            <button onclick="addMpFromGdocsPool('${mp.nik}')" class="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg shadow-sm transition-all flex items-center space-x-1.5">
+              <i class="fa-solid fa-plus text-[10px]"></i>
+              <span>Tambah</span>
+            </button>
+          </div>
+        `;
+        container.appendChild(row);
+      });
+      filterGdocsPoolList();
+    }
+
+    function filterGdocsPoolList() {
+      const q = document.getElementById('gdocsMpSearch').value.toLowerCase();
+      document.querySelectorAll('.gdocs-mp-item').forEach(el => {
+        const name = el.getAttribute('data-name');
+        const nik = el.getAttribute('data-nik');
+        el.style.display = (name.includes(q) || nik.includes(q)) ? 'flex' : 'none';
+      });
+    }
+
+    function addMpFromGdocsPool(nik) {
+      const mp = masterManpowerPool.find(m => m.nik === nik);
+      if (!mp) return;
+
+      const selShift = document.getElementById(`sel_shift_${nik}`).value;
+      lineManpowerList.push({ ...mp, shift: selShift });
+      lineManpowerList.sort((a, b) => a.shift.localeCompare(b.shift) || a.name.localeCompare(b.name));
+      localStorage.setItem(`line_mp_${ACTIVE_LINE}`, JSON.stringify(lineManpowerList));
+
+      renderGdocsPoolList();
+      renderTable();
+    }
+
+    // View Switcher (Grid vs Insights vs Dossier)
+    let chartInstance1 = null, chartInstance2 = null, chartInstance3 = null;
+    function switchView(view) {
+      const views = ['viewGrid', 'viewCharts', 'viewDossier'];
+      const btns = ['viewGridBtn', 'viewChartBtn', 'viewDossierBtn'];
+      const map = { grid: 0, charts: 1, dossier: 2 };
+      const idx = map[view];
+
+      views.forEach((v, i) => {
+        document.getElementById(v).classList.toggle('hidden', i !== idx);
+      });
+      btns.forEach((b, i) => {
+        document.getElementById(b).className = (i === idx)
+          ? "px-4 py-1.5 rounded-lg bg-white shadow-sm text-slate-800 font-semibold transition-all"
+          : "px-4 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all";
+      });
+
+      document.getElementById('mainToolbar').classList.toggle('hidden', view === 'dossier');
+
+      if (view === "charts") renderDashboardCharts();
+      if (view === "dossier") renderDossierTable();
+    }
+
+    function renderDashboardCharts() {
+      const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
+      const labels = Array.from({ length: daysInMonth }, (_, i) => `Tgl ${i + 1}`);
+      const mpList = getActiveManpower();
+
+      let sumOut = 0, sumWos = 0, sumDt = 0;
+      const dailyOut = Array(daysInMonth).fill(0);
+      const dailyWos = Array(daysInMonth).fill(0);
+      const dailyDt = Array(daysInMonth).fill(0);
+
+      mpList.forEach(mp => {
+        for (let d = 1; d <= daysInMonth; d++) {
+          const o = achievementData.OUTPUT[mp.nik]?.[d] || 0;
+          const w = achievementData.WOS[mp.nik]?.[d] || 0;
+          const dt = achievementData.DOWNTIME[mp.nik]?.[d] || 0;
+
+          sumOut += o; sumWos += w; sumDt += dt;
+          dailyOut[d - 1] += o;
+          dailyWos[d - 1] += w;
+          dailyDt[d - 1] += dt;
+        }
+      });
+
+      const effRatio = sumWos > 0 ? Math.round((sumOut / sumWos) * 100) : 0;
+
+      document.getElementById('kpiTotalOutput').innerText = sumOut.toLocaleString();
+      document.getElementById('kpiTotalWos').innerText = sumWos.toLocaleString();
+      document.getElementById('kpiEffRatio').innerText = `${effRatio}%`;
+      document.getElementById('kpiTotalDowntime').innerText = sumDt.toLocaleString();
+
+      if (chartInstance1) chartInstance1.destroy();
+      if (chartInstance2) chartInstance2.destroy();
+      if (chartInstance3) chartInstance3.destroy();
+
+      const ctx1 = document.getElementById('chartOutputWos').getContext('2d');
+      chartInstance1 = new Chart(ctx1, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [
+            { label: 'Output (Pcs)', data: dailyOut, backgroundColor: '#3b82f6', borderRadius: 4 },
+            { label: 'WOS (Qty)', data: dailyWos, backgroundColor: '#6366f1', borderRadius: 4 }
+          ]
+        },
+        options: { responsive: true, maintainAspectRatio: false }
+      });
+
+      const ctx2 = document.getElementById('chartDowntime').getContext('2d');
+      chartInstance2 = new Chart(ctx2, {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: 'Downtime (Menit)',
+            data: dailyDt,
+            borderColor: '#f43f5e',
+            backgroundColor: 'rgba(244, 63, 94, 0.12)',
+            borderWidth: 2.5,
+            fill: true,
+            tension: 0.35
+          }]
+        },
+        options: { responsive: true, maintainAspectRatio: false }
+      });
+
+      // Grafik Top 10 Operator Output Tertinggi
+      const mpRanking = mpList.map(mp => {
+        let total = 0;
+        for (let d = 1; d <= daysInMonth; d++) total += (achievementData.OUTPUT[mp.nik]?.[d] || 0);
+        return { name: mp.name, total: total };
+      }).sort((a, b) => b.total - a.total).slice(0, 10);
+
+      const ctx3 = document.getElementById('chartTopPerformers').getContext('2d');
+      chartInstance3 = new Chart(ctx3, {
+        type: 'bar',
+        data: {
+          labels: mpRanking.map(m => m.name),
+          datasets: [{
+            label: 'Total Output (Pcs)',
+            data: mpRanking.map(m => m.total),
+            backgroundColor: '#10b981',
+            borderRadius: 6
+          }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } }
+        }
+      });
+    }
+
+    // ==========================================
+    // TAB DOSSIER MANPOWER (REKAP RENTANG TANGGAL)
+    // ==========================================
+    function renderDossierTable() {
+      const startVal = document.getElementById('dossierStartDate').value;
+      const endVal = document.getElementById('dossierEndDate').value;
+      const shiftFilter = document.getElementById('dossierShiftFilter').value;
+      const searchQ = document.getElementById('dossierSearch').value.toLowerCase();
+
+      if (!startVal || !endVal) return;
+      const startDate = new Date(startVal);
+      const endDate = new Date(endVal);
+
+      const diffTime = Math.max(0, endDate - startDate);
+      const totalCalendarDays = Math.floor(diffTime / (1000 * 60 * 60 * 24)) + 1;
+      const weeksCount = Math.max(1, totalCalendarDays / 7);
+
+      const filteredMps = lineManpowerList.filter(mp => {
+        if (shiftFilter !== 'ALL' && mp.shift !== shiftFilter) return false;
+        if (searchQ && !mp.name.toLowerCase().includes(searchQ) && !mp.nik.toLowerCase().includes(searchQ)) return false;
+        return true;
+      });
+
+      const tbody = document.getElementById('dossierTableBody');
+      tbody.innerHTML = '';
+
+      let sumAllOut = 0, sumAllWos = 0, sumAllDt = 0, totalWorkDaysAll = 0;
+
+      filteredMps.forEach((mp, idx) => {
+        let sOut = 0, sWos = 0, sDt = 0, workDays = 0;
+
+        let cursor = new Date(startDate);
+        while (cursor <= endDate) {
+          if (cursor.getFullYear() === currentYear && (cursor.getMonth() + 1) === currentMonth) {
+            const d = cursor.getDate();
+            const o = achievementData.OUTPUT[mp.nik]?.[d];
+            const w = achievementData.WOS[mp.nik]?.[d];
+            const dt = achievementData.DOWNTIME[mp.nik]?.[d];
+
+            if (o !== undefined || w !== undefined || dt !== undefined) workDays++;
+            if (o) sOut += Number(o);
+            if (w) sWos += Number(w);
+            if (dt) sDt += Number(dt);
+          }
+          cursor.setDate(cursor.getDate() + 1);
+        }
+
+        const dailyAvg = workDays > 0 ? Math.round(sOut / workDays) : 0;
+        const weeklyAvg = Math.round(sOut / weeksCount);
+        const ratio = sWos > 0 ? Math.round((sOut / sWos) * 100) : 0;
+
+        sumAllOut += sOut;
+        sumAllWos += sWos;
+        sumAllDt += sDt;
+        totalWorkDaysAll += workDays;
+
+        const tr = document.createElement('tr');
+        tr.className = "hover:bg-slate-50 transition-colors";
+        tr.innerHTML = `
+          <td class="px-4 py-3 text-center text-slate-400 font-mono">${idx + 1}</td>
+          <td class="px-4 py-3 font-mono text-slate-600">${mp.nik}</td>
+          <td class="px-4 py-3 font-semibold text-slate-800">${mp.name}</td>
+          <td class="px-4 py-3 text-slate-600">${mp.shift}</td>
+          <td class="px-4 py-3 text-center font-semibold text-slate-700">${workDays} Hr</td>
+          <td class="px-4 py-3 text-right font-bold bg-blue-50/30 text-blue-700">${sOut.toLocaleString()}</td>
+          <td class="px-4 py-3 text-right font-bold bg-indigo-50/30 text-indigo-700">${sWos.toLocaleString()}</td>
+          <td class="px-4 py-3 text-right font-bold bg-rose-50/30 text-rose-600">${sDt.toLocaleString()}</td>
+          <td class="px-4 py-3 text-right font-semibold text-slate-700">${dailyAvg.toLocaleString()}</td>
+          <td class="px-4 py-3 text-right font-semibold text-slate-700">${weeklyAvg.toLocaleString()}</td>
+          <td class="px-4 py-3 text-center font-bold ${ratio >= 100 ? 'text-emerald-600' : 'text-amber-600'}">${ratio}%</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      const overallDailyAvgOut = totalWorkDaysAll > 0 ? Math.round(sumAllOut / (totalWorkDaysAll / Math.max(1, filteredMps.length))) : 0;
+      const overallWeeklyAvgOut = Math.round(sumAllOut / weeksCount);
+      const overallRatio = sumAllWos > 0 ? Math.round((sumAllOut / sumAllWos) * 100) : 0;
+      const overallDailyAvgDt = Math.round(sumAllDt / totalCalendarDays);
+
+      document.getElementById('dossierDailyAvgOut').innerText = `${overallDailyAvgOut.toLocaleString()} Pcs/Hr`;
+      document.getElementById('dossierWeeklyAvgOut').innerText = `${overallWeeklyAvgOut.toLocaleString()} Pcs/Mgg`;
+      document.getElementById('dossierAchRatio').innerText = `${overallRatio}%`;
+      document.getElementById('dossierDailyAvgDt').innerText = `${overallDailyAvgDt.toLocaleString()} Mnt/Hr`;
+    }
+
+    function exportDossierToExcel() {
+      const startVal = document.getElementById('dossierStartDate').value;
+      const endVal = document.getElementById('dossierEndDate').value;
+      const table = document.getElementById('dossierTable');
+      const html = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+        <head><meta charset="utf-8"/></head>
+        <body>
+          <h3>DOSSIER REKAPITULASI ACHIEVEMENTS - LINE ${ACTIVE_LINE} (${startVal} s/d ${endVal})</h3>
+          ${table.outerHTML}
+        </body>
+        </html>
+      `;
+      const blob = new Blob([html], { type: 'application/vnd.ms-excel' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Dossier_Achievement_${ACTIVE_LINE}_${startVal}_sd_${endVal}.xls`;
+      a.click();
+    }
+
+    // Ekspor CSV Grid
+    function exportToCSV() {
+      const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
+      const mpList = getActiveManpower();
+      let csv = [];
+
+      if (currentMetric === "ALL") {
+        let h1 = ["NO", "NIK", "NAMA MANPOWER"];
+        for (let d = 1; d <= daysInMonth; d++) h1.push(`Tgl ${d} OUT`, `Tgl ${d} WOS`, `Tgl ${d} DT`);
+        h1.push("TOTAL OUT", "TOTAL WOS", "TOTAL DT");
+        csv.push(h1.join(","));
+
+        mpList.forEach((mp, i) => {
+          let row = [i + 1, `="${mp.nik}"`, `"${mp.name}"`];
+          let sOut = 0, sWos = 0, sDt = 0;
+          for (let d = 1; d <= daysInMonth; d++) {
+            const o = achievementData.OUTPUT[mp.nik]?.[d] || 0;
+            const w = achievementData.WOS[mp.nik]?.[d] || 0;
+            const dt = achievementData.DOWNTIME[mp.nik]?.[d] || 0;
+            sOut += o; sWos += w; sDt += dt;
+            row.push(o, w, dt);
+          }
+          row.push(sOut, sWos, sDt);
+          csv.push(row.join(","));
+        });
+      } else {
+        let h = ["NO", "NIK", "NAMA MANPOWER"];
+        for (let d = 1; d <= daysInMonth; d++) h.push(`Tgl ${d}`);
+        h.push("TOTAL");
+        csv.push(h.join(","));
+
+        mpList.forEach((mp, i) => {
+          let row = [i + 1, `="${mp.nik}"`, `"${mp.name}"`];
+          let s = 0;
+          for (let d = 1; d <= daysInMonth; d++) {
+            const v = achievementData[currentMetric][mp.nik]?.[d] || 0;
+            s += v; row.push(v);
+          }
+          row.push(s);
+          csv.push(row.join(","));
+        });
+      }
+
+      const delimiter = String.fromCharCode(10);
+      const blob = new Blob([csv.join(delimiter)], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Achievement_${ACTIVE_LINE}_${currentMetric}_${currentYear}_${currentMonth}.csv`;
+      a.click();
+    }
+  </script>
+</body>
+</html>
