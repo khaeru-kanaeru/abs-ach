@@ -227,7 +227,6 @@
   /* ================= BUILD APP DOM ================= */
   function buildAppDom() {
     document.body.className = 'theme-ach';
-    const showHomeBtn = !C.isInIframe();
     const lineCode = C.getLineCode(ACTIVE_LINE);
     const modeQs = IS_LEADER ? '?mode=leader' : '';
 
@@ -262,7 +261,6 @@
               ? `<span class="badge-viewonly" title="Akses Leader hanya lihat">View Only</span>`
               : `<button type="button" class="btn btn-sm" id="btnOpenMpMgmt">${C.ICONS.users}<span>Manajemen MP</span></button>`
             }
-            ${showHomeBtn ? `<a href="/index.html" class="btn btn-sm">${C.ICONS.home}<span>Portal</span></a>` : ''}
           </div>
         </header>
       ` : ''}
