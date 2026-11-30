@@ -248,19 +248,41 @@
 
   /* ================= NIK CHANGE & IDENTITY ENGINE ================= */
   const IDENTITY_KEY = 'mp_identity_registry_v2';
+  let _identityCache = null;
+  let _mpNiksCache = new Map();
+
+  function invalidateIdentityCache() {
+    _identityCache = null;
+    _mpNiksCache.clear();
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (e) => {
+      if (!e || !e.key || e.key === IDENTITY_KEY) {
+        invalidateIdentityCache();
+      }
+    });
+  }
 
   function loadIdentityRegistry() {
+    if (_identityCache) return _identityCache;
     try {
       const raw = localStorage.getItem(IDENTITY_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.byMpId && parsed.nikToMpId) return parsed;
+        if (parsed && parsed.byMpId && parsed.nikToMpId) {
+          _identityCache = parsed;
+          return parsed;
+        }
       }
     } catch (e) { /* ignore */ }
-    return { byMpId: {}, nikToMpId: {} };
+    _identityCache = { byMpId: {}, nikToMpId: {} };
+    return _identityCache;
   }
 
   function saveIdentityRegistry(reg) {
+    _identityCache = (reg && reg.byMpId && reg.nikToMpId) ? reg : null;
+    _mpNiksCache.clear();
     try {
       localStorage.setItem(IDENTITY_KEY, JSON.stringify(reg));
     } catch (e) { /* ignore */ }
@@ -396,23 +418,43 @@
   }
 
   function getAllNiksForMp(mp) {
+    if (!mp) return [];
+    const cacheKey = `${mp.mpId || ''}|${mp.nik || ''}|${mp.oldNik || ''}`;
+    const cached = _mpNiksCache.get(cacheKey);
+    if (cached) return cached;
+
     const info = getIdentityInfo(mp);
     const set = new Set(info.allNiks || []);
-    if (mp && mp.nik) set.add(mp.nik);
-    if (mp && mp.oldNik) set.add(mp.oldNik);
-    return Array.from(set);
+    if (mp.nik) set.add(mp.nik);
+    if (mp.oldNik) set.add(mp.oldNik);
+    const arr = Array.from(set);
+    _mpNiksCache.set(cacheKey, arr);
+    return arr;
   }
 
   function resolveMpDayValue(monthMap, mp, day) {
-    if (!monthMap) return undefined;
-    if (mp && mp.nik && monthMap[mp.nik] && monthMap[mp.nik][day] !== undefined) {
-      return monthMap[mp.nik][day];
+    if (!monthMap || !mp) return undefined;
+    const primaryNik = mp.nik;
+    if (primaryNik) {
+      const primaryRow = monthMap[primaryNik];
+      if (primaryRow && primaryRow[day] !== undefined) {
+        return primaryRow[day];
+      }
     }
     const niks = getAllNiksForMp(mp);
+    if (niks.length <= 1) {
+      if (niks.length === 1 && niks[0] !== primaryNik) {
+        const row = monthMap[niks[0]];
+        if (row && row[day] !== undefined) return row[day];
+      }
+      return undefined;
+    }
     for (let i = niks.length - 1; i >= 0; i--) {
       const k = niks[i];
-      if (monthMap[k] && monthMap[k][day] !== undefined) {
-        return monthMap[k][day];
+      if (k === primaryNik) continue;
+      const row = monthMap[k];
+      if (row && row[day] !== undefined) {
+        return row[day];
       }
     }
     return undefined;

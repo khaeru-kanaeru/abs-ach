@@ -117,6 +117,8 @@ function ResumeTrendChart({ report }) {
 
   const comp = report?.comparison || null;
   const hasCompare = Boolean(comp);
+  const isStreaming = Boolean(report?._streaming);
+  const animateSeries = !isStreaming;
 
   const rawTrend = Array.isArray(report?.dailyTrend) ? report.dailyTrend : [];
   const compTrend = hasCompare && Array.isArray(comp.dailyTrend) ? comp.dailyTrend : [];
@@ -294,6 +296,7 @@ function ResumeTrendChart({ report }) {
                 fillOpacity={0.88}
                 radius={[4, 4, 0, 0]}
                 maxBarSize={hasCompare ? 26 : 36}
+                isAnimationActive={animateSeries}
               />
               {hasCompare && (
                 <Bar
@@ -304,6 +307,7 @@ function ResumeTrendChart({ report }) {
                   fillOpacity={0.6}
                   radius={[4, 4, 0, 0]}
                   maxBarSize={26}
+                  isAnimationActive={animateSeries}
                 />
               )}
               {showWos && !hasCompare && (
@@ -316,6 +320,7 @@ function ResumeTrendChart({ report }) {
                   strokeWidth={1.8}
                   strokeDasharray="4 3"
                   dot={{ r: 2.5, fill: '#6366f1' }}
+                  isAnimationActive={animateSeries}
                 />
               )}
               {chartMode === 'count' ? (
@@ -330,6 +335,7 @@ function ResumeTrendChart({ report }) {
                     fill="url(#resumeAttArea)"
                     dot={{ r: 3, fill: '#059669', strokeWidth: 0 }}
                     activeDot={{ r: 5 }}
+                    isAnimationActive={animateSeries}
                   />
                   {hasCompare ? (
                     <Line
@@ -341,6 +347,7 @@ function ResumeTrendChart({ report }) {
                       strokeWidth={1.8}
                       strokeDasharray="5 4"
                       dot={{ r: 2.5, fill: '#64748b' }}
+                      isAnimationActive={animateSeries}
                     />
                   ) : (
                     <Line
@@ -351,6 +358,7 @@ function ResumeTrendChart({ report }) {
                       stroke="#dc2626"
                       strokeWidth={1.8}
                       dot={{ r: 2.5, fill: '#dc2626' }}
+                      isAnimationActive={animateSeries}
                     />
                   )}
                 </>
@@ -366,6 +374,7 @@ function ResumeTrendChart({ report }) {
                     fill="url(#resumeAttArea)"
                     dot={{ r: 3, fill: '#059669', strokeWidth: 0 }}
                     activeDot={{ r: 5 }}
+                    isAnimationActive={animateSeries}
                   />
                   {hasCompare && (
                     <Line
@@ -377,6 +386,7 @@ function ResumeTrendChart({ report }) {
                       strokeWidth={1.8}
                       strokeDasharray="5 4"
                       dot={{ r: 2.5, fill: '#64748b' }}
+                      isAnimationActive={animateSeries}
                     />
                   )}
                 </>

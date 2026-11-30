@@ -203,7 +203,29 @@
     return master.filter(mp => C.resolveMpCanonicalLine(mp) === canon);
   }
 
-  function computeResumeReport(state) {
+  function normShiftBucket(s) {
+    const u = String(s || '').toUpperCase();
+    if (u.includes('SHIFT A') || u === 'A') return 'Shift A';
+    if (u.includes('SHIFT B') || u === 'B') return 'Shift B';
+    return 'Non-shift';
+  }
+
+  function fastResolveDayVal(monthMap, primaryNik, altNiks, day) {
+    if (!monthMap) return undefined;
+    if (primaryNik) {
+      const row = monthMap[primaryNik];
+      if (row && row[day] !== undefined) return row[day];
+    }
+    if (altNiks && altNiks.length > 0) {
+      for (let i = altNiks.length - 1; i >= 0; i--) {
+        const row = monthMap[altNiks[i]];
+        if (row && row[day] !== undefined) return row[day];
+      }
+    }
+    return undefined;
+  }
+
+  function createResumeStreamSession(state) {
     const { dates, periodLabel, periodModeLabel, fileTag, startIso, endIso } = buildDateList(state.mode, state);
     const targetLines = state.line === 'ALL' ? C.ALL_LINES.slice() : [C.canonicalLineName(state.line) || state.line];
     const isSingleLine = targetLines.length === 1;
@@ -211,7 +233,6 @@
 
     const statusTotals = { H: 0, S: 0, I: 0, A: 0, GH: 0, C: 0, LIBUR: 0, UNMARKED: 0, TOTAL: 0 };
     const absences = [];
-    const attendanceDetail = [];
     const achievementDetail = [];
     const lineSummaryMap = new Map();
     const shiftAgg = {
@@ -219,12 +240,17 @@
       'Shift B': { shift: 'Shift B', mpCount: 0, hadir: 0, absent: 0, output: 0, wos: 0, downtime: 0 },
       'Non-shift': { shift: 'Non-shift', mpCount: 0, hadir: 0, absent: 0, output: 0, wos: 0, downtime: 0 }
     };
-    const dailyMap = new Map();
-    dates.forEach(dt => {
-      dailyMap.set(dt.iso, { iso: dt.iso, label: dt.fullLabel, shortLabel: dt.shortLabel, hadir: 0, absent: 0, output: 0, wos: 0, downtime: 0 });
-    });
+    const dailyList = dates.map(dt => ({
+      iso: dt.iso,
+      label: dt.fullLabel,
+      shortLabel: dt.shortLabel,
+      hadir: 0,
+      absent: 0,
+      output: 0,
+      wos: 0,
+      downtime: 0
+    }));
 
-    // Determine unique (year, month) pairs
     const monthPairs = [];
     const seenYM = new Set();
     dates.forEach(dt => {
@@ -241,13 +267,6 @@
     let totalOutput = 0;
     let totalWos = 0;
     let totalDowntime = 0;
-
-    function normShiftBucket(s) {
-      const u = String(s || '').toUpperCase();
-      if (u.includes('SHIFT A') || u === 'A') return 'Shift A';
-      if (u.includes('SHIFT B') || u === 'B') return 'Shift B';
-      return 'Non-shift';
-    }
 
     function ensureGroupBucket(key, outputOnly) {
       if (!lineSummaryMap.has(key)) {
@@ -267,6 +286,10 @@
       return lineSummaryMap.get(key);
     }
 
+    // Pre-index all line rosters, pre-resolved NIK lists, and month stores once
+    const lineContexts = [];
+    const mpTrackers = [];
+
     targetLines.forEach(line => {
       const isWC = C.canonicalLineName(line) === 'WIRE COLLECT';
       const rawRoster = getRosterForLine(line).filter(mp => {
@@ -274,19 +297,18 @@
         return true;
       });
 
-      // Preload month stores for this line
       const attStores = {};
       const achStores = {};
-      monthPairs.forEach(mp => {
-        attStores[mp.key] = C.loadMonthStore('attendance', line, mp.y, mp.m, () => ({}));
-        achStores[mp.key] = C.loadMonthStore('achievements', line, mp.y, mp.m, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
+      monthPairs.forEach(mpPair => {
+        attStores[mpPair.key] = C.loadMonthStore('attendance', line, mpPair.y, mpPair.m, () => ({}));
+        achStores[mpPair.key] = C.loadMonthStore('achievements', line, mpPair.y, mpPair.m, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
       });
 
       if (!isSingleLine) {
         ensureGroupBucket(line, isWC);
       }
 
-      rawRoster.forEach(mp => {
+      const rosterEntries = rawRoster.map(mp => {
         totalMp++;
         const sBucket = normShiftBucket(mp.shift);
         shiftAgg[sBucket].mpCount++;
@@ -295,36 +317,115 @@
         const grp = ensureGroupBucket(groupKey, isWC);
         grp.mpCount++;
 
-        const mpDayStatuses = {};
-        let mpHadir = 0;
-        let mpAbsent = 0;
+        const allNiks = C.getAllNiksForMp(mp);
+        const primaryNik = mp.nik || '';
+        const altNiks = allNiks.length > 1
+          ? allNiks.filter(k => k && k !== primaryNik)
+          : (allNiks.length === 1 && allNiks[0] !== primaryNik ? [allNiks[0]] : null);
 
-        dates.forEach(dt => {
-          const ymKey = `${dt.y}_${dt.m}`;
-          const attMap = attStores[ymKey] || {};
-          const rawSt = String(C.resolveMpDayValue(attMap, mp, dt.d) || '').trim().toUpperCase();
-          const dailyRow = dailyMap.get(dt.iso);
+        const tracker = {
+          nik: mp.nik,
+          name: mp.name,
+          line,
+          section: mp.section || '-',
+          shift: sBucket,
+          days: {},
+          hadir: 0,
+          absent: 0
+        };
+        mpTrackers.push(tracker);
+
+        return {
+          mp,
+          primaryNik,
+          altNiks,
+          sBucket,
+          shiftBucketRef: shiftAgg[sBucket],
+          grp,
+          tracker
+        };
+      });
+
+      const wcEntries = isWC
+        ? WC_SHIFT_UNITS
+            .filter(u => shiftFilter === 'ALL' || u.shift === shiftFilter)
+            .map(unit => {
+              const groupKey = isSingleLine ? unit.name : line;
+              const grp = ensureGroupBucket(groupKey, true);
+              return {
+                unit,
+                primaryNik: unit.nik,
+                altNiks: null,
+                shiftBucketRef: shiftAgg[unit.shift],
+                grp
+              };
+            })
+        : [];
+
+      lineContexts.push({
+        line,
+        isWC,
+        attStores,
+        achStores,
+        rosterEntries,
+        wcEntries
+      });
+    });
+
+    let processedDays = 0;
+
+    function processDay(dayIdx) {
+      if (dayIdx < 0 || dayIdx >= dates.length) return;
+      const dt = dates[dayIdx];
+      const ymKey = `${dt.y}_${dt.m}`;
+      const dayNum = dt.d;
+      const iso = dt.iso;
+      const fullLabel = dt.fullLabel;
+      const dailyRow = dailyList[dayIdx];
+
+      for (let li = 0; li < lineContexts.length; li++) {
+        const ctx = lineContexts[li];
+        const attMap = ctx.attStores[ymKey] || {};
+        const ach = ctx.achStores[ymKey] || {};
+        const achStatus = ach.STATUS;
+        const achOutput = ach.OUTPUT;
+        const achWos = ach.WOS;
+        const achDowntime = ach.DOWNTIME;
+        const line = ctx.line;
+        const isWC = ctx.isWC;
+        const entries = ctx.rosterEntries;
+
+        for (let ri = 0; ri < entries.length; ri++) {
+          const entry = entries[ri];
+          const mp = entry.mp;
+          const primaryNik = entry.primaryNik;
+          const altNiks = entry.altNiks;
+          const grp = entry.grp;
+          const shiftRef = entry.shiftBucketRef;
+          const tracker = entry.tracker;
+
+          const rawVal = fastResolveDayVal(attMap, primaryNik, altNiks, dayNum);
+          const rawSt = rawVal ? String(rawVal).trim().toUpperCase() : '';
 
           if (!rawSt) {
             statusTotals.UNMARKED++;
-            mpDayStatuses[dt.iso] = '-';
+            tracker.days[iso] = '-';
           } else {
-            mpDayStatuses[dt.iso] = rawSt;
+            tracker.days[iso] = rawSt;
             statusTotals.TOTAL++;
             if (rawSt === 'H') {
               statusTotals.H++;
-              mpHadir++;
+              tracker.hadir++;
               totalHadir++;
               grp.hadir++;
-              shiftAgg[sBucket].hadir++;
+              shiftRef.hadir++;
               dailyRow.hadir++;
             } else if (rawSt === 'L' || rawSt === 'LIBUR' || rawSt === 'OFF') {
               statusTotals.LIBUR++;
             } else {
-              // S, I, A, GH, C, or other absence code
               if (statusTotals[rawSt] !== undefined) statusTotals[rawSt]++;
               else statusTotals.A++;
-              mpAbsent++;
+              tracker.absent++;
               totalAbsent++;
               grp.absent++;
               if (rawSt === 'S') grp.s++;
@@ -332,32 +433,30 @@
               else if (rawSt === 'A') grp.a++;
               else if (rawSt === 'GH') grp.gh++;
               else if (rawSt === 'C') grp.c++;
-              shiftAgg[sBucket].absent++;
+              shiftRef.absent++;
               dailyRow.absent++;
 
               const metaInfo = STATUS_META[rawSt] || { label: rawSt };
               absences.push({
-                date: dt.iso,
-                dateLabel: dt.fullLabel,
+                date: iso,
+                dateLabel: fullLabel,
                 nik: mp.nik,
                 name: mp.name,
                 line,
                 section: mp.section || '-',
-                shift: sBucket,
+                shift: entry.sBucket,
                 status: rawSt,
                 statusLabel: metaInfo.label
               });
             }
           }
 
-          // Achievements (skip per-MP for Wire Collect; handled per shift below)
           if (!isWC) {
-            const ach = achStores[ymKey] || {};
-            const stFlag = C.resolveMpDayValue(ach.STATUS, mp, dt.d);
+            const stFlag = fastResolveDayVal(achStatus, primaryNik, altNiks, dayNum);
             if (stFlag !== 'LIBUR') {
-              const oVal = C.resolveMpDayValue(ach.OUTPUT, mp, dt.d);
-              const wVal = C.resolveMpDayValue(ach.WOS, mp, dt.d);
-              const dtVal = C.resolveMpDayValue(ach.DOWNTIME, mp, dt.d);
+              const oVal = fastResolveDayVal(achOutput, primaryNik, altNiks, dayNum);
+              const wVal = fastResolveDayVal(achWos, primaryNik, altNiks, dayNum);
+              const dtVal = fastResolveDayVal(achDowntime, primaryNik, altNiks, dayNum);
               const hasAny = (oVal !== '' && oVal !== undefined) || (wVal !== '' && wVal !== undefined) || (dtVal !== '' && dtVal !== undefined);
               if (hasAny) {
                 const o = Number(oVal) || 0;
@@ -369,21 +468,21 @@
                 grp.output += o;
                 grp.wos += w;
                 grp.downtime += dtm;
-                shiftAgg[sBucket].output += o;
-                shiftAgg[sBucket].wos += w;
-                shiftAgg[sBucket].downtime += dtm;
+                shiftRef.output += o;
+                shiftRef.wos += w;
+                shiftRef.downtime += dtm;
                 dailyRow.output += o;
                 dailyRow.wos += w;
                 dailyRow.downtime += dtm;
 
                 achievementDetail.push({
-                  date: dt.iso,
-                  dateLabel: dt.fullLabel,
+                  date: iso,
+                  dateLabel: fullLabel,
                   line,
                   nik: mp.nik,
                   name: mp.name,
                   section: mp.section || '-',
-                  shift: sBucket,
+                  shift: entry.sBucket,
                   output: o,
                   wos: w,
                   downtime: dtm,
@@ -392,123 +491,153 @@
               }
             }
           }
-        });
+        }
 
-        const denom = mpHadir + mpAbsent;
-        attendanceDetail.push({
-          nik: mp.nik,
-          name: mp.name,
-          line,
-          section: mp.section || '-',
-          shift: sBucket,
-          days: mpDayStatuses,
-          hadir: mpHadir,
-          absent: mpAbsent,
-          attRate: denom > 0 ? Math.round((mpHadir / denom) * 1000) / 10 : 0
-        });
-      });
-
-      // Wire Collect Achievements: Shift A & Shift B, Output Only (no WOS, no DT)
-      if (isWC) {
-        const wcUnits = WC_SHIFT_UNITS.filter(u => shiftFilter === 'ALL' || u.shift === shiftFilter);
-        wcUnits.forEach(unit => {
-          const sBucket = unit.shift;
-          const groupKey = isSingleLine ? unit.name : line;
-          const grp = ensureGroupBucket(groupKey, true);
-          dates.forEach(dt => {
-            const ymKey = `${dt.y}_${dt.m}`;
-            const ach = achStores[ymKey] || {};
-            const oVal = C.resolveMpDayValue(ach.OUTPUT, unit, dt.d);
+        if (isWC && ctx.wcEntries.length > 0) {
+          for (let wi = 0; wi < ctx.wcEntries.length; wi++) {
+            const wce = ctx.wcEntries[wi];
+            const oVal = fastResolveDayVal(achOutput, wce.primaryNik, null, dayNum);
             if (oVal !== '' && oVal !== undefined) {
               const o = Number(oVal) || 0;
               totalOutput += o;
-              grp.output += o;
-              shiftAgg[sBucket].output += o;
-              const dailyRow = dailyMap.get(dt.iso);
-              if (dailyRow) dailyRow.output += o;
+              wce.grp.output += o;
+              wce.shiftBucketRef.output += o;
+              dailyRow.output += o;
 
               achievementDetail.push({
-                date: dt.iso,
-                dateLabel: dt.fullLabel,
+                date: iso,
+                dateLabel: fullLabel,
                 line: 'WIRE COLLECT',
-                nik: unit.nik,
-                name: unit.name,
+                nik: wce.unit.nik,
+                name: wce.unit.name,
                 section: 'Per Shift (Output Only)',
-                shift: unit.shift,
+                shift: wce.unit.shift,
                 output: o,
                 wos: 0,
                 downtime: 0,
                 outputOnly: true
               });
             }
-          });
-        });
+          }
+        }
       }
-    });
 
-    const attDenom = totalHadir + totalAbsent;
-    const attendanceRate = attDenom > 0 ? Math.round((totalHadir / attDenom) * 1000) / 10 : 0;
-
-    const lineSummary = Array.from(lineSummaryMap.values()).map(g => {
-      const d = g.hadir + g.absent;
-      return {
-        ...g,
-        attRate: d > 0 ? Math.round((g.hadir / d) * 1000) / 10 : 0
-      };
-    });
-
-    const shiftSummary = Object.values(shiftAgg)
-      .filter(s => s.mpCount > 0 || s.output > 0)
-      .map(s => {
-        const d = s.hadir + s.absent;
-        return {
-          ...s,
-          attRate: d > 0 ? Math.round((s.hadir / d) * 1000) / 10 : 0
-        };
-      });
-
-    absences.sort((a, b) => b.date.localeCompare(a.date) || a.line.localeCompare(b.line) || a.name.localeCompare(b.name));
-    achievementDetail.sort((a, b) => b.date.localeCompare(a.date) || b.output - a.output);
-
-    const generatedAt = new Date().toLocaleString('id-ID', {
-      day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
-    });
+      processedDays = Math.max(processedDays, dayIdx + 1);
+    }
 
     const lineLabel = isSingleLine ? `Line ${targetLines[0]}` : `Semua Line (${targetLines.length} Line)`;
     const safeLineSlug = isSingleLine ? targetLines[0].replace(/\s+/g, '_') : 'ALL_LINE';
 
+    function buildReport(isComplete) {
+      const attDenom = totalHadir + totalAbsent;
+      const attendanceRate = attDenom > 0 ? Math.round((totalHadir / attDenom) * 1000) / 10 : 0;
+
+      const lineSummary = Array.from(lineSummaryMap.values()).map(g => {
+        const d = g.hadir + g.absent;
+        return {
+          ...g,
+          attRate: d > 0 ? Math.round((g.hadir / d) * 1000) / 10 : 0
+        };
+      });
+
+      const shiftSummary = Object.values(shiftAgg)
+        .filter(s => s.mpCount > 0 || s.output > 0)
+        .map(s => {
+          const d = s.hadir + s.absent;
+          return {
+            ...s,
+            attRate: d > 0 ? Math.round((s.hadir / d) * 1000) / 10 : 0
+          };
+        });
+
+      let finalAbsences = absences;
+      let finalAchievements = achievementDetail;
+      let attendanceDetail = [];
+
+      if (isComplete) {
+        absences.sort((a, b) => b.date.localeCompare(a.date) || a.line.localeCompare(b.line) || a.name.localeCompare(b.name));
+        achievementDetail.sort((a, b) => b.date.localeCompare(a.date) || b.output - a.output);
+        attendanceDetail = mpTrackers.map(tr => {
+          const denom = tr.hadir + tr.absent;
+          return {
+            ...tr,
+            attRate: denom > 0 ? Math.round((tr.hadir / denom) * 1000) / 10 : 0
+          };
+        });
+      } else {
+        finalAbsences = absences.slice().reverse();
+        finalAchievements = achievementDetail.slice().reverse();
+      }
+
+      const generatedAt = new Date().toLocaleString('id-ID', {
+        day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+      });
+
+      return {
+        meta: {
+          periodMode: state.mode,
+          periodModeLabel,
+          periodLabel,
+          startIso,
+          endIso,
+          line: state.line,
+          lineLabel,
+          isSingleLine,
+          shiftLabel: shiftFilter === 'ALL' ? 'Semua Shift' : shiftFilter,
+          generatedAt,
+          filename: `Resume_${safeLineSlug}_${fileTag}.xlsx`
+        },
+        kpi: {
+          totalMp,
+          attendanceRate,
+          totalHadir,
+          totalAbsent,
+          totalOutput,
+          totalWos,
+          totalDowntime
+        },
+        statusTotals: { ...statusTotals },
+        lineSummary,
+        shiftSummary,
+        dailyTrend: isComplete ? dailyList.slice() : dailyList.slice(0, Math.max(1, processedDays)),
+        absences: finalAbsences,
+        attendanceDetail,
+        achievementDetail: finalAchievements,
+        dates,
+        _streaming: !isComplete,
+        _loadedDays: processedDays,
+        _totalDays: dates.length
+      };
+    }
+
     return {
-      meta: {
-        periodMode: state.mode,
-        periodModeLabel,
-        periodLabel,
-        startIso,
-        endIso,
-        line: state.line,
-        lineLabel,
-        isSingleLine,
-        shiftLabel: shiftFilter === 'ALL' ? 'Semua Shift' : shiftFilter,
-        generatedAt,
-        filename: `Resume_${safeLineSlug}_${fileTag}.xlsx`
-      },
-      kpi: {
-        totalMp,
-        attendanceRate,
-        totalHadir,
-        totalAbsent,
-        totalOutput,
-        totalWos,
-        totalDowntime
-      },
-      statusTotals,
-      lineSummary,
-      shiftSummary,
-      dailyTrend: Array.from(dailyMap.values()),
-      absences,
-      attendanceDetail,
-      achievementDetail,
-      dates
+      dates,
+      totalDays: dates.length,
+      getProcessedDays: () => processedDays,
+      processDay,
+      buildReport
     };
+  }
+
+  function computeResumeReport(state) {
+    const session = createResumeStreamSession(state);
+    for (let i = 0; i < session.totalDays; i++) {
+      session.processDay(i);
+    }
+    return session.buildReport(true);
+  }
+
+  function scheduleClientTick(fn) {
+    let called = false;
+    const run = () => {
+      if (called) return;
+      called = true;
+      fn();
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(run);
+    }
+    window.setTimeout(run, 24);
   }
 
   /* ================= EXPORT EXCEL (MULTI-SHEET VIA EXCELJS API) ================= */
@@ -599,6 +728,12 @@
     state.compareEnd = initialCompRange.endIso;
 
     let currentReport = null;
+    let activeRenderToken = 0;
+    let activeRenderPromise = Promise.resolve();
+    let absVisibleLimit = 150;
+    let achVisibleLimit = 150;
+    let absTableDirty = false;
+    let achTableDirty = false;
 
     const showHomeBtn = !isModal && !C.isInIframe();
 
@@ -714,6 +849,16 @@
                 <button type="button" class="seg-btn active" data-subtab="summary">Ringkasan &amp; Rekap</button>
                 <button type="button" class="seg-btn" data-subtab="absences">Daftar Ketidakhadiran <span class="mono" id="resAbsCountBadge" style="margin-left:4px;opacity:0.8;">0</span></button>
                 <button type="button" class="seg-btn" data-subtab="achievements">Detail Achievements</button>
+              </div>
+            </div>
+
+            <div class="resume-stream-bar hidden" id="resStreamBar" role="status" aria-live="polite">
+              <div class="resume-stream-head">
+                <span id="resStreamText">Memuat data bertahap...</span>
+                <span class="resume-stream-pct mono" id="resStreamPct">0%</span>
+              </div>
+              <div class="resume-stream-track">
+                <div class="resume-stream-fill" id="resStreamFill"></div>
               </div>
             </div>
 
@@ -910,22 +1055,28 @@
       });
       if (state.subTab === 'summary' && currentReport && window.ResumeRecharts && typeof window.ResumeRecharts.renderTrendChart === 'function') {
         window.ResumeRecharts.renderTrendChart(q('#resRechartsMount'), currentReport);
+      } else if (state.subTab === 'absences' && absTableDirty) {
+        renderAbsencesTable();
+      } else if (state.subTab === 'achievements' && achTableDirty) {
+        renderAchievementsTable();
       }
     }
 
     function renderAbsencesTable() {
       if (!currentReport) return;
+      absTableDirty = false;
       const term = (state.absSearch || '').trim().toLowerCase();
-      const rows = currentReport.absences.filter(a => {
-        if (!term) return true;
-        return `${a.name} ${a.nik} ${a.line} ${a.section} ${a.status} ${a.statusLabel} ${a.dateLabel}`.toLowerCase().includes(term);
-      });
+      const rows = term
+        ? currentReport.absences.filter(a => `${a.name} ${a.nik} ${a.line} ${a.section} ${a.status} ${a.statusLabel} ${a.dateLabel}`.toLowerCase().includes(term))
+        : currentReport.absences;
       const tbody = q('#resAbsTableBody');
       if (rows.length === 0) {
         tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:30px;color:#15803d;font-weight:500;">${currentReport.absences.length === 0 ? 'Nihil — Tidak ada ketidakhadiran MP pada periode ini.' : 'Tidak ada data yang cocok dengan pencarian.'}</td></tr>`;
         return;
       }
-      tbody.innerHTML = rows.map((a, idx) => {
+      const visible = rows.slice(0, absVisibleLimit);
+      const remaining = rows.length - visible.length;
+      tbody.innerHTML = visible.map((a, idx) => {
         const stInfo = STATUS_META[a.status] || { cls: 'st-A', label: a.status };
         return `
           <tr>
@@ -939,7 +1090,62 @@
             <td><span class="resume-st-tag ${stInfo.cls}">${C.escapeHtml(a.status)} · ${C.escapeHtml(stInfo.label)}</span></td>
           </tr>
         `;
-      }).join('');
+      }).join('') + (remaining > 0 ? `
+        <tr class="resume-load-more-row">
+          <td colspan="8">
+            <button type="button" class="btn btn-xs" id="resBtnMoreAbs">Tampilkan ${Math.min(150, remaining)} baris berikutnya (tersisa ${remaining.toLocaleString('id-ID')} catatan)</button>
+          </td>
+        </tr>
+      ` : '');
+
+      const moreBtn = q('#resBtnMoreAbs');
+      if (moreBtn) {
+        moreBtn.addEventListener('click', () => {
+          absVisibleLimit += 150;
+          renderAbsencesTable();
+        });
+      }
+    }
+
+    function renderAchievementsTable() {
+      if (!currentReport) return;
+      achTableDirty = false;
+      const list = currentReport.achievementDetail || [];
+      q('#resAchCountLabel').textContent = `${list.length.toLocaleString('id-ID')} catatan`;
+      const tbody = q('#resAchTableBody');
+      if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:30px;color:#64748b;">Belum ada catatan achievement pada periode ini.</td></tr>`;
+        return;
+      }
+      const visible = list.slice(0, achVisibleLimit);
+      const remaining = list.length - visible.length;
+      tbody.innerHTML = visible.map((item, idx) => `
+        <tr>
+          <td class="mono" style="color:#64748b;">${idx + 1}</td>
+          <td class="mono">${C.escapeHtml(item.dateLabel)}</td>
+          <td style="font-weight:600;">${C.escapeHtml(item.line)}</td>
+          <td style="font-weight:600;color:#0f172a;">${C.escapeHtml(item.name)}</td>
+          <td style="color:#475569;">${C.escapeHtml(item.section)}</td>
+          <td>${C.escapeHtml(item.shift)}</td>
+          <td class="text-right mono" style="font-weight:700;color:#1d4ed8;">${item.output.toLocaleString('id-ID')}</td>
+          <td class="text-right mono" style="color:#4338ca;">${item.outputOnly ? '-' : item.wos.toLocaleString('id-ID')}</td>
+          <td class="text-right mono" style="color:${!item.outputOnly && item.downtime > 0 ? '#dc2626' : '#64748b'};">${item.outputOnly ? '-' : item.downtime.toLocaleString('id-ID')}</td>
+        </tr>
+      `).join('') + (remaining > 0 ? `
+        <tr class="resume-load-more-row">
+          <td colspan="9">
+            <button type="button" class="btn btn-xs" id="resBtnMoreAch">Tampilkan ${Math.min(150, remaining)} baris berikutnya (tersisa ${remaining.toLocaleString('id-ID')} catatan)</button>
+          </td>
+        </tr>
+      ` : '');
+
+      const moreBtn = q('#resBtnMoreAch');
+      if (moreBtn) {
+        moreBtn.addEventListener('click', () => {
+          achVisibleLimit += 150;
+          renderAchievementsTable();
+        });
+      }
     }
 
     function renderKpiDelta(delta, refLabel) {
@@ -958,45 +1164,29 @@
       return `<span class="delta-inline ${cls}">${C.escapeHtml(delta.arrow)} ${C.escapeHtml(delta.label)}</span>`;
     }
 
-    function renderReport() {
-      currentReport = computeResumeReport(state);
-      const r = currentReport;
-
-      if (state.compareEnabled && state.compareStart && state.compareEnd) {
-        const compRaw = computeResumeReport({
-          ...state,
-          customRange: { startIso: state.compareStart, endIso: state.compareEnd }
-        });
-        const byLine = {};
-        compRaw.lineSummary.forEach(item => { byLine[item.name] = item; });
-        const byShift = {};
-        compRaw.shiftSummary.forEach(item => { byShift[item.shift] = item; });
-
-        r.comparison = {
-          periodLabel: compRaw.meta.periodLabel,
-          startIso: compRaw.meta.startIso,
-          endIso: compRaw.meta.endIso,
-          datesCount: compRaw.dates.length,
-          kpi: compRaw.kpi,
-          deltas: {
-            totalMp: calcMetricDelta(r.kpi.totalMp, compRaw.kpi.totalMp, { higherIsBetter: 'neutral' }),
-            attendanceRate: calcMetricDelta(r.kpi.attendanceRate, compRaw.kpi.attendanceRate, { isRate: true, higherIsBetter: true }),
-            totalAbsent: calcMetricDelta(r.kpi.totalAbsent, compRaw.kpi.totalAbsent, { higherIsBetter: false }),
-            totalOutput: calcMetricDelta(r.kpi.totalOutput, compRaw.kpi.totalOutput, { higherIsBetter: true }),
-            totalWos: calcMetricDelta(r.kpi.totalWos, compRaw.kpi.totalWos, { higherIsBetter: true }),
-            totalDowntime: calcMetricDelta(r.kpi.totalDowntime, compRaw.kpi.totalDowntime, { higherIsBetter: false })
-          },
-          byLine,
-          byShift,
-          dailyTrend: compRaw.dailyTrend
-        };
-      } else {
-        r.comparison = null;
+    function updateStreamBar(visible, text, pct) {
+      const bar = q('#resStreamBar');
+      if (!bar) return;
+      bar.classList.toggle('hidden', !visible);
+      if (visible) {
+        const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)));
+        const txtEl = q('#resStreamText');
+        const pctEl = q('#resStreamPct');
+        const fillEl = q('#resStreamFill');
+        if (txtEl) txtEl.textContent = text;
+        if (pctEl) pctEl.textContent = `${clamped}%`;
+        if (fillEl) fillEl.style.width = `${clamped}%`;
       }
+    }
+
+    function paintReportSnapshot(r, options) {
+      const paintOpts = options || {};
+      const shouldRenderChart = paintOpts.renderChart !== false;
+      const isFinal = Boolean(paintOpts.isFinal);
 
       const k = r.kpi;
       const st = r.statusTotals;
-      const cmp = r.comparison;
+      const cmp = r.comparison || null;
 
       const spanEl = q('#resCompSpanLabel');
       if (spanEl) {
@@ -1004,9 +1194,13 @@
       }
 
       q('#resPeriodHeading').textContent = `Resume ${r.meta.periodModeLabel} — ${r.meta.periodLabel}`;
-      q('#resPeriodMeta').textContent = cmp
-        ? `${r.meta.lineLabel} · ${r.meta.shiftLabel} · ${r.dates.length} hari · Pembanding: ${cmp.periodLabel} (${cmp.datesCount} hari)`
-        : `${r.meta.lineLabel} · ${r.meta.shiftLabel} · ${r.dates.length} hari tercakup`;
+      if (r._streaming) {
+        q('#resPeriodMeta').textContent = `${r.meta.lineLabel} · ${r.meta.shiftLabel} · Memuat ${r._loadedDays} / ${r._totalDays} hari...`;
+      } else {
+        q('#resPeriodMeta').textContent = cmp
+          ? `${r.meta.lineLabel} · ${r.meta.shiftLabel} · ${r.dates.length} hari · Pembanding: ${cmp.periodLabel} (${cmp.datesCount} hari)`
+          : `${r.meta.lineLabel} · ${r.meta.shiftLabel} · ${r.dates.length} hari tercakup`;
+      }
       q('#resAbsCountBadge').textContent = String(r.absences.length);
 
       const attColor = k.attendanceRate >= 95 ? '#15803d' : (k.attendanceRate >= 85 ? '#b45309' : '#b91c1c');
@@ -1126,27 +1320,191 @@
         </tr>
       `).join('');
 
-      renderAbsencesTable();
-
-      q('#resAchCountLabel').textContent = `${r.achievementDetail.length} catatan`;
-      q('#resAchTableBody').innerHTML = r.achievementDetail.slice(0, 300).map((item, idx) => `
-        <tr>
-          <td class="mono" style="color:#64748b;">${idx + 1}</td>
-          <td class="mono">${C.escapeHtml(item.dateLabel)}</td>
-          <td style="font-weight:600;">${C.escapeHtml(item.line)}</td>
-          <td style="font-weight:600;color:#0f172a;">${C.escapeHtml(item.name)}</td>
-          <td style="color:#475569;">${C.escapeHtml(item.section)}</td>
-          <td>${C.escapeHtml(item.shift)}</td>
-          <td class="text-right mono" style="font-weight:700;color:#1d4ed8;">${item.output.toLocaleString('id-ID')}</td>
-          <td class="text-right mono" style="color:#4338ca;">${item.outputOnly ? '-' : item.wos.toLocaleString('id-ID')}</td>
-          <td class="text-right mono" style="color:${!item.outputOnly && item.downtime > 0 ? '#dc2626' : '#64748b'};">${item.outputOnly ? '-' : item.downtime.toLocaleString('id-ID')}</td>
-        </tr>
-      `).join('') || `<tr><td colspan="9" style="text-align:center;padding:30px;color:#64748b;">Belum ada catatan achievement pada periode ini.</td></tr>`;
-
-      const chartMount = q('#resRechartsMount');
-      if (chartMount && window.ResumeRecharts && typeof window.ResumeRecharts.renderTrendChart === 'function') {
-        window.ResumeRecharts.renderTrendChart(chartMount, currentReport);
+      if (isFinal || state.subTab === 'absences') {
+        renderAbsencesTable();
+      } else {
+        absTableDirty = true;
       }
+
+      if (isFinal || state.subTab === 'achievements') {
+        renderAchievementsTable();
+      } else {
+        q('#resAchCountLabel').textContent = `${(r.achievementDetail || []).length.toLocaleString('id-ID')} catatan`;
+        achTableDirty = true;
+      }
+
+      if (shouldRenderChart && state.subTab === 'summary') {
+        const chartMount = q('#resRechartsMount');
+        if (chartMount && window.ResumeRecharts && typeof window.ResumeRecharts.renderTrendChart === 'function') {
+          window.ResumeRecharts.renderTrendChart(chartMount, r);
+        }
+      }
+    }
+
+    function attachComparisonToReport(primaryReport, compRaw) {
+      const byLine = {};
+      compRaw.lineSummary.forEach(item => { byLine[item.name] = item; });
+      const byShift = {};
+      compRaw.shiftSummary.forEach(item => { byShift[item.shift] = item; });
+
+      primaryReport.comparison = {
+        periodLabel: compRaw.meta.periodLabel,
+        startIso: compRaw.meta.startIso,
+        endIso: compRaw.meta.endIso,
+        datesCount: compRaw.dates.length,
+        kpi: compRaw.kpi,
+        deltas: {
+          totalMp: calcMetricDelta(primaryReport.kpi.totalMp, compRaw.kpi.totalMp, { higherIsBetter: 'neutral' }),
+          attendanceRate: calcMetricDelta(primaryReport.kpi.attendanceRate, compRaw.kpi.attendanceRate, { isRate: true, higherIsBetter: true }),
+          totalAbsent: calcMetricDelta(primaryReport.kpi.totalAbsent, compRaw.kpi.totalAbsent, { higherIsBetter: false }),
+          totalOutput: calcMetricDelta(primaryReport.kpi.totalOutput, compRaw.kpi.totalOutput, { higherIsBetter: true }),
+          totalWos: calcMetricDelta(primaryReport.kpi.totalWos, compRaw.kpi.totalWos, { higherIsBetter: true }),
+          totalDowntime: calcMetricDelta(primaryReport.kpi.totalDowntime, compRaw.kpi.totalDowntime, { higherIsBetter: false })
+        },
+        byLine,
+        byShift,
+        dailyTrend: compRaw.dailyTrend
+      };
+    }
+
+    function streamSessionAsync(session, token, opts) {
+      const daysPerChunk = opts.daysPerChunk || 2;
+      const frameBudgetMs = opts.frameBudgetMs || 10;
+
+      return new Promise((resolve) => {
+        let dayIdx = 0;
+
+        function step() {
+          if (token !== activeRenderToken) {
+            resolve(null);
+            return;
+          }
+
+          const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+          let processedInChunk = 0;
+
+          while (dayIdx < session.totalDays && processedInChunk < daysPerChunk) {
+            session.processDay(dayIdx);
+            dayIdx++;
+            processedInChunk++;
+            const elapsed = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0;
+            if (elapsed >= frameBudgetMs && processedInChunk >= 1) break;
+          }
+
+          const isDone = dayIdx >= session.totalDays;
+          if (typeof opts.onProgress === 'function') {
+            opts.onProgress(dayIdx, session.totalDays, isDone);
+          }
+
+          if (isDone) {
+            resolve(session.buildReport(true));
+          } else {
+            scheduleClientTick(step);
+          }
+        }
+
+        scheduleClientTick(step);
+      });
+    }
+
+    function renderReport() {
+      const token = ++activeRenderToken;
+      absVisibleLimit = 150;
+      achVisibleLimit = 150;
+
+      const snapshotState = { ...state };
+      const hasCompare = Boolean(snapshotState.compareEnabled && snapshotState.compareStart && snapshotState.compareEnd);
+      const primarySession = createResumeStreamSession(snapshotState);
+      const totalPrimary = primarySession.totalDays;
+
+      // Fast path for single-day without multi-day comparison
+      if (totalPrimary <= 1 && !hasCompare) {
+        for (let i = 0; i < totalPrimary; i++) primarySession.processDay(i);
+        currentReport = primarySession.buildReport(true);
+        currentReport.comparison = null;
+        updateStreamBar(false);
+        paintReportSnapshot(currentReport, { renderChart: true, isFinal: true });
+        activeRenderPromise = Promise.resolve(currentReport);
+        return activeRenderPromise;
+      }
+
+      const compSession = hasCompare
+        ? createResumeStreamSession({
+            ...snapshotState,
+            customRange: { startIso: snapshotState.compareStart, endIso: snapshotState.compareEnd }
+          })
+        : null;
+      const totalSteps = totalPrimary + (compSession ? compSession.totalDays : 0);
+
+      updateStreamBar(true, `Menyiapkan data ${snapshotState.mode === 'monthly' ? 'Bulanan' : 'periode'} (0 / ${totalPrimary} hari)...`, 2);
+
+      let lastChartPaintedAtDay = 0;
+      const chartStride = totalPrimary >= 20 ? 5 : 3;
+
+      activeRenderPromise = (async () => {
+        const primaryDone = await streamSessionAsync(primarySession, token, {
+          daysPerChunk: totalPrimary >= 20 ? 2 : 3,
+          frameBudgetMs: 10,
+          onProgress: (loaded, total, isDone) => {
+            if (token !== activeRenderToken) return;
+            const lastDate = primarySession.dates[Math.max(0, loaded - 1)];
+            const pct = (loaded / Math.max(1, totalSteps)) * 100;
+            const dateNote = lastDate ? ` · s/d ${lastDate.shortLabel}` : '';
+            updateStreamBar(
+              true,
+              `Memuat data bertahap: ${loaded} / ${total} hari${dateNote}`,
+              pct
+            );
+
+            const snap = primarySession.buildReport(isDone && !hasCompare);
+            snap.comparison = null;
+            currentReport = snap;
+
+            const shouldPaintChart = isDone || (loaded - lastChartPaintedAtDay >= chartStride) || loaded <= 2;
+            if (shouldPaintChart) lastChartPaintedAtDay = loaded;
+
+            paintReportSnapshot(snap, {
+              renderChart: shouldPaintChart,
+              isFinal: isDone && !hasCompare
+            });
+          }
+        });
+
+        if (!primaryDone || token !== activeRenderToken) return null;
+
+        if (compSession) {
+          const compDone = await streamSessionAsync(compSession, token, {
+            daysPerChunk: compSession.totalDays >= 20 ? 3 : 4,
+            frameBudgetMs: 10,
+            onProgress: (loaded, total) => {
+              if (token !== activeRenderToken) return;
+              const pct = ((totalPrimary + loaded) / Math.max(1, totalSteps)) * 100;
+              updateStreamBar(
+                true,
+                `Memuat periode pembanding: ${loaded} / ${total} hari...`,
+                pct
+              );
+            }
+          });
+
+          if (!compDone || token !== activeRenderToken) return null;
+          attachComparisonToReport(primaryDone, compDone);
+          primaryDone._streaming = false;
+          currentReport = primaryDone;
+          paintReportSnapshot(primaryDone, { renderChart: true, isFinal: true });
+        } else {
+          primaryDone.comparison = null;
+          primaryDone._streaming = false;
+          currentReport = primaryDone;
+        }
+
+        if (token === activeRenderToken) {
+          updateStreamBar(false);
+        }
+        return currentReport;
+      })();
+
+      return activeRenderPromise;
     }
 
     // Bind Controls
@@ -1213,7 +1571,11 @@
       lineSel.addEventListener('change', (e) => { state.line = e.target.value; renderReport(); });
     }
     q('#resShiftSelect').addEventListener('change', (e) => { state.shift = e.target.value; renderReport(); });
-    q('#resAbsSearch').addEventListener('input', (e) => { state.absSearch = e.target.value; renderAbsencesTable(); });
+    q('#resAbsSearch').addEventListener('input', (e) => {
+      state.absSearch = e.target.value;
+      absVisibleLimit = 150;
+      renderAbsencesTable();
+    });
 
     q('#resBtnCompare').addEventListener('click', () => {
       state.compareEnabled = !state.compareEnabled;
@@ -1243,16 +1605,21 @@
       renderReport();
     });
 
-    q('#resBtnPdf').addEventListener('click', (e) => {
-      if (currentReport) exportResumePdf(currentReport, e.currentTarget);
+    q('#resBtnPdf').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      await activeRenderPromise;
+      if (currentReport) exportResumePdf(currentReport, btn);
     });
-    q('#resBtnExcel').addEventListener('click', (e) => {
-      if (currentReport) exportResumeExcel(currentReport, e.currentTarget);
+    q('#resBtnExcel').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      await activeRenderPromise;
+      if (currentReport) exportResumeExcel(currentReport, btn);
     });
 
     const closeBtn = q('#resBtnCloseModal');
     if (closeBtn && typeof opts.onClose === 'function') {
       closeBtn.addEventListener('click', () => {
+        activeRenderToken++;
         const chartMount = q('#resRechartsMount');
         if (chartMount && window.ResumeRecharts && typeof window.ResumeRecharts.unmountTrendChart === 'function') {
           window.ResumeRecharts.unmountTrendChart(chartMount);
@@ -1265,8 +1632,13 @@
     syncSubTabs();
     renderReport();
 
-    return { refresh: renderReport };
+    return {
+      refresh: renderReport,
+      cancel: () => { activeRenderToken++; }
+    };
   }
+
+  let activeModalHandle = null;
 
   function openModal(options) {
     let backdrop = document.getElementById('resumeReportModalBackdrop');
@@ -1278,6 +1650,10 @@
       document.body.appendChild(backdrop);
       backdrop.addEventListener('click', (e) => {
         if (e.target === backdrop) {
+          if (activeModalHandle && typeof activeModalHandle.cancel === 'function') {
+            activeModalHandle.cancel();
+            activeModalHandle = null;
+          }
           const prevChart = backdrop.querySelector('#resRechartsMount');
           if (prevChart && window.ResumeRecharts && typeof window.ResumeRecharts.unmountTrendChart === 'function') {
             window.ResumeRecharts.unmountTrendChart(prevChart);
@@ -1286,16 +1662,26 @@
         }
       });
     }
+    if (activeModalHandle && typeof activeModalHandle.cancel === 'function') {
+      activeModalHandle.cancel();
+      activeModalHandle = null;
+    }
     const existingChart = backdrop.querySelector('#resRechartsMount');
     if (existingChart && window.ResumeRecharts && typeof window.ResumeRecharts.unmountTrendChart === 'function') {
       window.ResumeRecharts.unmountTrendChart(existingChart);
     }
     backdrop.classList.remove('hidden');
     const host = document.getElementById('resumeReportModalHost');
-    createResumeWorkspace(host, {
+    activeModalHandle = createResumeWorkspace(host, {
       isModal: true,
       lockedLine: options?.line || null,
-      onClose: () => backdrop.classList.add('hidden')
+      onClose: () => {
+        if (activeModalHandle && typeof activeModalHandle.cancel === 'function') {
+          activeModalHandle.cancel();
+          activeModalHandle = null;
+        }
+        backdrop.classList.add('hidden');
+      }
     });
   }
 
@@ -1313,8 +1699,12 @@
       mount.style.flexDirection = 'column';
       document.body.innerHTML = '';
       document.body.appendChild(mount);
-      createResumeWorkspace(mount, { isModal: false });
-      C.mountSyncBanner('', () => createResumeWorkspace(mount, { isModal: false }));
+      const pageHandle = createResumeWorkspace(mount, { isModal: false });
+      C.mountSyncBanner('', () => {
+        if (pageHandle && typeof pageHandle.refresh === 'function') {
+          pageHandle.refresh();
+        }
+      });
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
     else boot();
