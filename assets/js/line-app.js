@@ -1,0 +1,187 @@
+(function () {
+  'use strict';
+
+  const C = window.MonitoringCommon;
+  const params = new URLSearchParams(window.location.search);
+
+  const rawLine = (params.get('line') || 'acc').trim();
+  const matchedByCode = (C.ALL_LINES || []).find(l => C.getLineCode(l) === rawLine.toLowerCase());
+  const canonLine = matchedByCode || C.canonicalLineName(rawLine) || 'ACCESSORIES';
+  const lineCode = C.getLineCode(canonLine);
+
+  const IS_LEADER = params.get('mode') === 'leader';
+  let activeModule = params.get('module') === 'ach' ? 'ach' : 'abs';
+  const viewByModule = { abs: 'grid', ach: 'grid' };
+  const firstVisitByMod = { abs: activeModule !== 'abs', ach: activeModule !== 'ach' };
+
+  function updateHeaderUi() {
+    document.body.className = activeModule === 'ach' ? 'theme-ach' : 'theme-abs';
+    document.title = `${activeModule === 'abs' ? 'Absensi' : 'Achievements'} — Line ${canonLine}`;
+
+    const btnAbs = document.getElementById('lineModAbs');
+    const btnAch = document.getElementById('lineModAch');
+    if (btnAbs) btnAbs.className = `module-switch-btn ${activeModule === 'abs' ? 'active-abs' : ''}`;
+    if (btnAch) btnAch.className = `module-switch-btn ${activeModule === 'ach' ? 'active-ach' : ''}`;
+
+    const sub = document.getElementById('lineSubBadge');
+    if (sub) {
+      sub.textContent = `${activeModule === 'abs' ? 'Attendance Monitoring' : 'Achievement Monitoring'}${IS_LEADER ? ' · View Only' : ''}`;
+    }
+
+    const tabTarget = document.getElementById('tabBtnTarget');
+    if (tabTarget) tabTarget.classList.toggle('hidden', activeModule !== 'ach');
+
+    const curView = viewByModule[activeModule] || 'grid';
+    const viewMap = { grid: 'Grid', charts: 'Charts', dossier: 'Dossier', target: 'Target' };
+    Object.keys(viewMap).forEach(v => {
+      const btn = document.getElementById(`tabBtn${viewMap[v]}`);
+      if (btn) btn.classList.toggle('active', v === curView);
+    });
+
+    const fAbs = document.getElementById('frameAbs');
+    const fAch = document.getElementById('frameAch');
+    if (fAbs) fAbs.classList.toggle('active', activeModule === 'abs');
+    if (fAch) fAch.classList.toggle('active', activeModule === 'ach');
+  }
+
+  function postToFrame(mod, payload) {
+    const frame = document.getElementById(mod === 'ach' ? 'frameAch' : 'frameAbs');
+    if (frame && frame.contentWindow) {
+      try {
+        frame.contentWindow.postMessage(payload, '*');
+      } catch (_e) { /* ignore */ }
+    }
+  }
+
+  function switchModule(nextMod) {
+    if (nextMod !== 'abs' && nextMod !== 'ach') return;
+    if (activeModule === nextMod) return;
+    activeModule = nextMod;
+    updateHeaderUi();
+    const playEntrance = Boolean(firstVisitByMod[activeModule]);
+    firstVisitByMod[activeModule] = false;
+    postToFrame(activeModule, { type: 'onTabActivated', playEntrance });
+
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      qs.set('line', lineCode);
+      qs.set('module', activeModule);
+      window.history.replaceState(null, '', `${window.location.pathname}?${qs.toString()}`);
+    } catch (_e) { /* ignore */ }
+  }
+
+  function buildDom() {
+    const showHomeBtn = !C.isInIframe();
+    const modeQs = IS_LEADER ? '&mode=leader' : '';
+
+    document.body.innerHTML = `
+      <header class="app-header">
+        <div class="header-brand">
+          <div class="brand-badge" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/></svg>
+          </div>
+          <div class="brand-titles">
+            <h1 class="brand-title">LINE ${C.escapeHtml(canonLine)}</h1>
+            <p class="brand-sub" id="lineSubBadge">Attendance Monitoring${IS_LEADER ? ' · View Only' : ''}</p>
+          </div>
+        </div>
+
+        <div class="header-center">
+          <div class="module-switch" role="tablist" aria-label="Pilih Modul">
+            <button type="button" class="module-switch-btn active-abs" id="lineModAbs">Absensi</button>
+            <button type="button" class="module-switch-btn" id="lineModAch">Achievements</button>
+          </div>
+
+          <nav class="nav-tabs" aria-label="Tampilan">
+            <button type="button" class="nav-tab active" data-view="grid" id="tabBtnGrid">Sheet Grid</button>
+            <button type="button" class="nav-tab" data-view="charts" id="tabBtnCharts">Insights &amp; Grafik</button>
+            <button type="button" class="nav-tab" data-view="dossier" id="tabBtnDossier">Dossier MP</button>
+            <button type="button" class="nav-tab hidden" data-view="target" id="tabBtnTarget">Target Proses</button>
+          </nav>
+        </div>
+
+        <div class="header-right">
+          <button type="button" class="btn btn-sm" id="btnOpenLineResume" title="Resume Harian, Mingguan &amp; Bulanan + Export PDF/Excel">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Resume</span>
+          </button>
+          ${IS_LEADER
+            ? `<span class="badge-viewonly" title="Akses Leader hanya lihat">View Only</span>`
+            : `<button type="button" class="btn btn-sm" id="btnOpenMpMgmt">${C.ICONS.users}<span>Manajemen MP</span></button>`
+          }
+          ${showHomeBtn ? `<a href="/index.html" class="btn btn-sm">${C.ICONS.home}<span>Portal</span></a>` : ''}
+        </div>
+      </header>
+
+      <div class="workspace-stack">
+        <iframe id="frameAbs" class="workspace-pane ${activeModule === 'abs' ? 'active' : ''}" src="/abs/abs-${lineCode}.html?embedded=1${modeQs}" title="Absensi Line ${C.escapeHtml(canonLine)}"></iframe>
+        <iframe id="frameAch" class="workspace-pane ${activeModule === 'ach' ? 'active' : ''}" src="/ach/ach-${lineCode}.html?embedded=1${modeQs}" title="Achievements Line ${C.escapeHtml(canonLine)}"></iframe>
+      </div>
+    `;
+
+    document.getElementById('lineModAbs').addEventListener('click', () => switchModule('abs'));
+    document.getElementById('lineModAch').addEventListener('click', () => switchModule('ach'));
+
+    document.querySelectorAll('.nav-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        const view = tab.dataset.view;
+        if (!view) return;
+        viewByModule[activeModule] = view;
+        updateHeaderUi();
+        postToFrame(activeModule, { type: 'setView', view });
+      });
+    });
+
+    const btnMp = document.getElementById('btnOpenMpMgmt');
+    if (btnMp && !IS_LEADER) {
+      btnMp.addEventListener('click', () => postToFrame(activeModule, { type: 'openMpMgmt' }));
+    }
+
+    const btnResume = document.getElementById('btnOpenLineResume');
+    if (btnResume) {
+      btnResume.addEventListener('click', () => {
+        if (window.ResumeReportModule && typeof window.ResumeReportModule.openModal === 'function') {
+          window.ResumeReportModule.openModal({ line: canonLine });
+        }
+      });
+    }
+
+    // Realtime sync propagation from Distribusi MP to both Absensi & Achievements frames
+    C.subscribeSyncSignal((ev) => {
+      if (Array.isArray(ev.masterPool) && ev.masterPool.length > 0) {
+        try { C.validateAndMigrateAllLines(ev.masterPool); } catch (_e) { /* ignore */ }
+      }
+      postToFrame('abs', { type: 'refreshRoster' });
+      postToFrame('ach', { type: 'refreshRoster' });
+    });
+
+    window.addEventListener('message', (e) => {
+      const msg = e && e.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'attendanceUpdated') {
+        postToFrame('ach', { type: 'refreshAttendanceGate' });
+      } else if (msg.type === 'rosterUpdated') {
+        postToFrame('abs', { type: 'refreshRoster' });
+        postToFrame('ach', { type: 'refreshRoster' });
+      } else if (msg.type === 'switchModule' && (msg.module === 'abs' || msg.module === 'ach')) {
+        switchModule(msg.module);
+      } else if (msg.type === 'viewSynced' && msg.module && msg.view) {
+        viewByModule[msg.module] = msg.view;
+        if (msg.module === activeModule) updateHeaderUi();
+      }
+    });
+  }
+
+  function init() {
+    document.body.classList.add('line-shell-enter');
+    buildDom();
+    updateHeaderUi();
+    setTimeout(() => document.body.classList.remove('line-shell-enter'), 500);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

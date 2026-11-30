@@ -1,0 +1,22 @@
+{
+  "name": "production-monitoring-static",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "npx esbuild src/resume-charts.jsx --bundle --minify --format=iife --outfile=assets/js/resume-charts.bundle.js && node --check server.js && node --check assets/js/portal.js && node --check assets/js/common.js && node --check assets/js/attendance.js && node --check assets/js/achievement.js && node --check assets/js/distribusi.js && node --check assets/js/dossier-terpadu.js && node --check assets/js/resume-report.js && node --check assets/js/line-app.js",
+    "lint": "node --check server.js && node --check assets/js/portal.js && node --check assets/js/common.js && node --check assets/js/attendance.js && node --check assets/js/achievement.js && node --check assets/js/distribusi.js && node --check assets/js/dossier-terpadu.js && node --check assets/js/resume-report.js && node --check assets/js/line-app.js"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.2"
+  }
+}
