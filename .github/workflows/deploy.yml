@@ -3,7 +3,7 @@ name: Deploy Static Web to GitHub Pages
 on:
   push:
     branches:
-      - main # Sesuaikan dengan branch utama Anda (main atau master)
+      - main
   workflow_dispatch:
 
 permissions:
@@ -27,21 +27,41 @@ jobs:
         with:
           node-version: '20'
 
-      # Menggunakan npm install karena lockfile yang terlihat adalah bun.lock (bukan package-lock.json)
       - name: Install dependencies
         run: npm install
 
-      # Menjalankan esbuild untuk menghasilkan assets/js/resume-charts.bundle.js & validasi syntax
       - name: Build and Lint project
         run: |
           npm run build
           npm run lint
 
-      # Membersihkan file yang tidak perlu dipublikasikan ke web statis
-      - name: Prepare static artifacts
+      - name: Prepare static artifacts and fix GitHub Pages subpath
         run: |
           mkdir -p _site
-          cp -r index.html line.html abs ach adm assets public _site/ 2>/dev/null || true
+          cp -r index.html line.html abs ach adm assets _site/ 2>/dev/null || true
+          cp -r public/* _site/ 2>/dev/null || true
+
+          # 1. Perbaiki path aset & link di file root (_site/*.html) -> mengarah ke ./
+          find _site -maxdepth 1 -name "*.html" -exec sed -i \
+            -e 's|href="/assets/|href="assets/|g' \
+            -e 's|src="/assets/|src="assets/|g' \
+            -e 's|href="/abs/|href="abs/|g' \
+            -e 's|href="/ach/|href="ach/|g' \
+            -e 's|href="/adm/|href="adm/|g' \
+            -e 's|href="/line.html|href="line.html|g' \
+            -e 's|href="/index.html|href="index.html|g' \
+            -e 's|href="/"|href="index.html"|g' {} +
+
+          # 2. Perbaiki path aset & link di file subfolder (_site/abs/*.html, _site/ach/*.html, _site/adm/*.html) -> mengarah ke ../
+          find _site -mindepth 2 -maxdepth 2 -name "*.html" -exec sed -i \
+            -e 's|href="/assets/|href="../assets/|g' \
+            -e 's|src="/assets/|src="../assets/|g' \
+            -e 's|href="/abs/|href="../abs/|g' \
+            -e 's|href="/ach/|href="../ach/|g' \
+            -e 's|href="/adm/|href="../adm/|g' \
+            -e 's|href="/line.html|href="../line.html|g' \
+            -e 's|href="/index.html|href="../index.html|g' \
+            -e 's|href="/"|href="../index.html"|g' {} +
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
