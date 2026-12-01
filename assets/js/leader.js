@@ -36,7 +36,8 @@
     const frame = document.getElementById(mod === 'ach' ? 'leaderFrameAch' : 'leaderFrameAbs');
     if (frame && frame.contentWindow) {
       try {
-        frame.contentWindow.postMessage(payload, '*');
+        const targetOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+        frame.contentWindow.postMessage(payload, targetOrigin);
       } catch (_e) { /* ignore */ }
     }
   }
@@ -47,8 +48,8 @@
     loadedLineCode = code;
     const fAbs = document.getElementById('leaderFrameAbs');
     const fAch = document.getElementById('leaderFrameAch');
-    if (fAbs) fAbs.src = `/abs/abs-${code}.html?mode=leader&embedded=1`;
-    if (fAch) fAch.src = `/ach/ach-${code}.html?mode=leader&embedded=1`;
+    if (fAbs) fAbs.src = C.appUrl(`abs/abs-${code}.html?mode=leader&embedded=1`);
+    if (fAch) fAch.src = C.appUrl(`ach/ach-${code}.html?mode=leader&embedded=1`);
   }
 
   function getLineMpList(lineName) {
@@ -367,7 +368,7 @@
 
         <div class="header-right">
           <span class="badge-viewonly" title="Akses Leader bersifat lihat saja tanpa hak input/edit/sinkronisasi">View Only</span>
-          ${showHomeBtn ? `<a href="/index.html" class="btn btn-sm">${C.ICONS.home}<span>Portal</span></a>` : ''}
+          ${showHomeBtn ? `<a href="${C.appUrl('index.html')}" class="btn btn-sm">${C.ICONS.home}<span>Portal</span></a>` : ''}
         </div>
       </header>
 

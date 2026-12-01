@@ -24,7 +24,7 @@
 
   function loadLastSyncTimestamp() {
     try {
-      return localStorage.getItem(LAST_SYNC_STORAGE_KEY) || '';
+      return C.safeGetItem(LAST_SYNC_STORAGE_KEY) || '';
     } catch (_e) {
       return '';
     }
@@ -32,7 +32,7 @@
 
   function saveLastSyncTimestamp(isoStr) {
     try {
-      localStorage.setItem(LAST_SYNC_STORAGE_KEY, isoStr);
+      C.safeSetItem(LAST_SYNC_STORAGE_KEY, isoStr);
     } catch (_e) { /* ignore */ }
   }
 
@@ -104,7 +104,7 @@
         </nav>
 
         <div class="header-right">
-          ${showHomeBtn ? `<a href="/index.html" class="btn">${C.ICONS.home}<span>Portal</span></a>` : ''}
+          ${showHomeBtn ? `<a href="${C.appUrl('index.html')}" class="btn">${C.ICONS.home}<span>Portal</span></a>` : ''}
           <button type="button" class="btn" id="btnPullGsheets" title="Tarik ulang 400+ Master MP &amp; seluruh data Absensi + Achievement 8 Line dari GSheets">${C.ICONS.refresh}<span>Sync GSheets</span></button>
           <button type="button" class="btn btn-success" id="btnSyncAllLines" title="Push &amp; Validasi Roster ke Semua Line">${C.ICONS.refresh}<span>Push Line</span></button>
           <button type="button" class="btn btn-primary" id="btnAddMp" title="Tambah Manpower Baru">${C.ICONS.plus}<span>Tambah MP</span></button>
@@ -475,7 +475,10 @@
     setApiConnectionState('syncing', `Mengirim overwrite (${reasonLabel})...`, null);
     updateGsheetMetaLabel(`Mengirim overwrite ke Google Sheets (${reasonLabel})...`);
 
-    const reg = JSON.parse(localStorage.getItem('mp_identity_registry_v2') || '{}');
+    let reg = {};
+    try {
+      reg = JSON.parse(C.safeGetItem('mp_identity_registry_v2') || '{}');
+    } catch (_e) { reg = {}; }
     const payload = {
       action: 'overwriteMaster',
       source: 'distribusi_mp',

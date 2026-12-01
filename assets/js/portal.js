@@ -1,6 +1,9 @@
 (function () {
   'use strict';
 
+  const C = window.MonitoringCommon;
+  const appUrl = (p) => (C && typeof C.appUrl === 'function') ? C.appUrl(p) : p;
+
   const ADMIN_PAGES = [
     {
       code: 'distribusi',
@@ -11,7 +14,7 @@
       iconSvg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
       cta: 'Kelola Database MP',
       desc: 'Kelola master MP, batch mutasi Line/Section, audit log sinkronisasi, dan push validasi ke semua line.',
-      url: '/adm/distribusi.html'
+      url: 'adm/distribusi.html'
     },
     {
       code: 'dossier',
@@ -22,7 +25,7 @@
       iconSvg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>`,
       cta: 'Buka Analitik Per MP',
       desc: 'Pantau kronologi harian gabungan Absensi & Achievement per manpower beserta ekspor laporan Excel.',
-      url: '/adm/dossier.html'
+      url: 'adm/dossier.html'
     },
     {
       code: 'resume',
@@ -33,7 +36,7 @@
       iconSvg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>`,
       cta: 'Buka Resume & Export',
       desc: 'Rekap harian, mingguan, dan bulanan lengkap: total absensi, daftar ketidakhadiran MP, achievements, serta ekspor PDF ringkas & Excel multi-sheet.',
-      url: '/adm/resume.html'
+      url: 'adm/resume.html'
     }
   ];
 
@@ -51,19 +54,19 @@
   const MODULES = {
     adm: {
       label: 'Manajemen & Laporan',
-      prefix: '/adm/'
+      prefix: 'adm/'
     },
     line: {
       label: 'Monitoring Line (Abs & Ach)',
-      prefix: '/abs/abs-'
+      prefix: 'abs/abs-'
     },
     abs: {
       label: 'Attendance Monitoring',
-      prefix: '/abs/abs-'
+      prefix: 'abs/abs-'
     },
     ach: {
       label: 'Achievement Monitoring',
-      prefix: '/ach/ach-'
+      prefix: 'ach/ach-'
     }
   };
 
@@ -88,11 +91,11 @@
   function getTargetUrl(type, code) {
     if (type === 'adm') {
       const p = ADMIN_PAGES.find(x => x.code === code);
-      return p ? p.url : '/adm/distribusi.html';
+      return appUrl(p ? p.url : 'adm/distribusi.html');
     }
-    if (type === 'ach') return `/line.html?line=${code}&module=ach`;
-    if (type === 'abs') return `/line.html?line=${code}&module=abs`;
-    return `/line.html?line=${code}`;
+    if (type === 'ach') return appUrl(`line.html?line=${code}&module=ach`);
+    if (type === 'abs') return appUrl(`line.html?line=${code}&module=abs`);
+    return appUrl(`line.html?line=${code}`);
   }
 
   function updatePortalSyncVisibility() {
@@ -302,7 +305,8 @@
       }
       if (reloadFrame && activeSelection && appFrame && appFrame.src && appFrame.src !== 'about:blank') {
         const url = getTargetUrl(activeSelection.type, activeSelection.code);
-        appFrame.src = `${url}?sync=${Date.now()}`;
+        const sep = url.includes('?') ? '&' : '?';
+        appFrame.src = `${url}${sep}sync=${Date.now()}`;
       }
       setTimeout(() => {
         if (portalSyncLabel && !portalSyncBusy) portalSyncLabel.textContent = 'Sync Ulang GSheets';

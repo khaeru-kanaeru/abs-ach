@@ -1,6 +1,153 @@
 (function (global) {
   'use strict';
 
+  /* ================= BASE PATH & ENVIRONMENT DETECTION ================= */
+  const APP_BASE_PATH = (function detectBasePath() {
+    try {
+      const cs = document.currentScript;
+      if (cs && cs.src) {
+        const p = new URL(cs.src, window.location.href).pathname;
+        const m = p.match(/^(.*)\/assets\/js\/common\.js(?:$|\?)/i);
+        if (m) return m[1] === '/' ? '' : m[1].replace(/\/+$/, '');
+      }
+    } catch (_e) { /* ignore */ }
+    try {
+      const p = window.location.pathname || '/';
+      const sub = p.match(/^(.*?)\/(?:abs|ach|adm)\/[^/]*$/i);
+      if (sub) return sub[1] === '/' ? '' : sub[1].replace(/\/+$/, '');
+      const rootFile = p.match(/^(.*?)\/(?:index\.html|line\.html)?$/i);
+      if (rootFile && rootFile[1] && rootFile[1] !== '/') return rootFile[1].replace(/\/+$/, '');
+    } catch (_e) { /* ignore */ }
+    return '';
+  })();
+
+  function appUrl(relPath) {
+    const clean = String(relPath || '').replace(/^\/+/, '');
+    if (!clean) return APP_BASE_PATH ? `${APP_BASE_PATH}/` : '/';
+    return APP_BASE_PATH ? `${APP_BASE_PATH}/${clean}` : `/${clean}`;
+  }
+
+  function isStaticHosting() {
+    try {
+      const proto = String(window.location.protocol || '').toLowerCase();
+      const host = String(window.location.hostname || '').toLowerCase();
+      if (proto === 'file:' || proto === 'blob:') return true;
+      if (/(\.github\.io|\.netlify\.app|\.vercel\.app|\.pages\.dev|\.gitlab\.io|\.bitbucket\.io)$/i.test(host)) {
+        return true;
+      }
+    } catch (_e) { /* ignore */ }
+    return false;
+  }
+
+  let _apiBackendAvailable = !isStaticHosting();
+
+  function hasApiBackend() {
+    return _apiBackendAvailable && !isStaticHosting();
+  }
+
+  function isEmbeddedChild() {
+    try {
+      return new URLSearchParams(window.location.search || '').get('embedded') === '1';
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  /* ================= SAFE STORAGE (FIREFOX PARTITIONED/BLOCKED FALLBACK) ================= */
+  const _memStorage = new Map();
+  let _localStorageRef = null;
+  let _localStorageChecked = false;
+
+  function getSafeLocalStorage() {
+    if (_localStorageChecked) return _localStorageRef;
+    _localStorageChecked = true;
+    try {
+      const ls = window.localStorage;
+      if (ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function') {
+        const probe = '__mon_ls_probe__';
+        ls.setItem(probe, '1');
+        ls.removeItem(probe);
+        _localStorageRef = ls;
+      }
+    } catch (_e) {
+      _localStorageRef = null;
+    }
+    return _localStorageRef;
+  }
+
+  function safeGetItem(key) {
+    const k = String(key);
+    try {
+      const ls = getSafeLocalStorage();
+      if (ls) {
+        const v = ls.getItem(k);
+        if (v !== null) {
+          _memStorage.set(k, v);
+          return v;
+        }
+      }
+    } catch (_e) { /* ignore */ }
+    return _memStorage.has(k) ? _memStorage.get(k) : null;
+  }
+
+  function safeSetItem(key, val) {
+    const k = String(key);
+    const s = String(val);
+    _memStorage.set(k, s);
+    try {
+      const ls = getSafeLocalStorage();
+      if (ls) ls.setItem(k, s);
+    } catch (_e) { /* ignore */ }
+  }
+
+  function safeRemoveItem(key) {
+    const k = String(key);
+    _memStorage.delete(k);
+    try {
+      const ls = getSafeLocalStorage();
+      if (ls) ls.removeItem(k);
+    } catch (_e) { /* ignore */ }
+  }
+
+  function safeListKeys() {
+    const keys = new Set(_memStorage.keys());
+    try {
+      const ls = getSafeLocalStorage();
+      if (ls) {
+        for (let i = 0; i < ls.length; i++) {
+          const k = ls.key(i);
+          if (k) keys.add(k);
+        }
+      }
+    } catch (_e) { /* ignore */ }
+    return Array.from(keys);
+  }
+
+  function safeAddStorageListener(handler) {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || typeof handler !== 'function') return;
+    try {
+      window.addEventListener('storage', (e) => {
+        try {
+          if (e && e.key && typeof e.newValue === 'string') {
+            _memStorage.set(e.key, e.newValue);
+          }
+          handler(e);
+        } catch (_err) { /* ignore */ }
+      });
+    } catch (_e) { /* ignore */ }
+  }
+
+  function fnv1aHash(str) {
+    let h = 2166136261;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+
   const MONTH_LABELS = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
@@ -256,18 +403,16 @@
     _mpNiksCache.clear();
   }
 
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('storage', (e) => {
-      if (!e || !e.key || e.key === IDENTITY_KEY) {
-        invalidateIdentityCache();
-      }
-    });
-  }
+  safeAddStorageListener((e) => {
+    if (!e || !e.key || e.key === IDENTITY_KEY) {
+      invalidateIdentityCache();
+    }
+  });
 
   function loadIdentityRegistry() {
     if (_identityCache) return _identityCache;
     try {
-      const raw = localStorage.getItem(IDENTITY_KEY);
+      const raw = safeGetItem(IDENTITY_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.byMpId && parsed.nikToMpId) {
@@ -284,7 +429,7 @@
     _identityCache = (reg && reg.byMpId && reg.nikToMpId) ? reg : null;
     _mpNiksCache.clear();
     try {
-      localStorage.setItem(IDENTITY_KEY, JSON.stringify(reg));
+      safeSetItem(IDENTITY_KEY, JSON.stringify(reg));
     } catch (e) { /* ignore */ }
   }
 
@@ -502,7 +647,7 @@
   function loadMonthStore(prefix, line, year, month, fallbackEmpty) {
     const key = monthKey(prefix, line, year, month);
     try {
-      const raw = localStorage.getItem(key);
+      const raw = safeGetItem(key);
       if (raw) return JSON.parse(raw);
     } catch (e) { /* ignore */ }
 
@@ -511,10 +656,10 @@
     if (year === now.getFullYear() && month === (now.getMonth() + 1)) {
       const legacyKey = `${prefix}_${line}`;
       try {
-        const legacy = localStorage.getItem(legacyKey);
+        const legacy = safeGetItem(legacyKey);
         if (legacy) {
           const parsed = JSON.parse(legacy);
-          localStorage.setItem(key, legacy);
+          safeSetItem(key, legacy);
           return parsed;
         }
       } catch (e) { /* ignore */ }
@@ -525,15 +670,16 @@
   function saveMonthStore(prefix, line, year, month, data) {
     const key = monthKey(prefix, line, year, month);
     try {
-      localStorage.setItem(key, JSON.stringify(data));
+      safeSetItem(key, JSON.stringify(data));
     } catch (e) { /* ignore */ }
   }
 
   function listStoredMonths(prefix, line) {
     const matchPrefix = `${prefix}_${line}_`;
     const months = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
+    const allKeys = safeListKeys();
+    for (let i = 0; i < allKeys.length; i++) {
+      const k = allKeys[i];
       if (k && k.startsWith(matchPrefix)) {
         const rest = k.slice(matchPrefix.length);
         const m = rest.match(/^(\d{4})_(\d{2})$/);
@@ -1078,17 +1224,25 @@
       if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
     });
 
-    // 1. Primary path: same-origin Express proxy (avoids browser CORS / 302 redirect issues)
-    try {
-      const resp = await fetch(`/api/gsheet-proxy?${qs.toString()}`, {
-        method: 'GET',
-        cache: 'no-store'
-      });
-      if (resp.ok) {
-        return await resp.json();
+    // 1. Primary path when Express backend is present (skipped completely on static hosting like GitHub Pages)
+    if (hasApiBackend()) {
+      try {
+        const resp = await fetch(appUrl(`api/gsheet-proxy?${qs.toString()}`), {
+          method: 'GET',
+          cache: 'no-store'
+        });
+        if (resp.status === 404 || resp.status === 405) {
+          _apiBackendAvailable = false;
+        } else if (resp.ok) {
+          const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('json') || !ct.includes('html')) {
+            return await resp.json();
+          }
+          _apiBackendAvailable = false;
+        }
+      } catch (_proxyErr) {
+        // Fallback to direct fetch below if running without Express backend
       }
-    } catch (_proxyErr) {
-      // Fallback to direct fetch below if running without Express backend
     }
 
     const directBase = fallbackUrl || (target === 'ach' ? DEFAULT_GSHEET_ACH_URL : DEFAULT_GSHEET_ABS_URL);
@@ -1103,18 +1257,22 @@
   }
 
   async function gsheetPost(target, payload, fallbackUrl) {
-    // 1. Primary path: same-origin Express proxy
-    try {
-      const resp = await fetch(`/api/gsheet-proxy?target=${encodeURIComponent(target)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload || {})
-      });
-      if (resp.ok) {
-        return { ok: true, data: await resp.json().catch(() => ({})) };
+    // 1. Primary path when Express backend is present (skipped on static hosting)
+    if (hasApiBackend()) {
+      try {
+        const resp = await fetch(appUrl(`api/gsheet-proxy?target=${encodeURIComponent(target)}`), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {})
+        });
+        if (resp.status === 404 || resp.status === 405) {
+          _apiBackendAvailable = false;
+        } else if (resp.ok) {
+          return { ok: true, data: await resp.json().catch(() => ({})) };
+        }
+      } catch (_proxyErr) {
+        // Fallback to direct GAS POST below
       }
-    } catch (_proxyErr) {
-      // Fallback to direct GAS POST below
     }
 
     const directBase = fallbackUrl || (target === 'ach' ? DEFAULT_GSHEET_ACH_URL : DEFAULT_GSHEET_ABS_URL);
@@ -1154,7 +1312,7 @@
 
   function getActiveGsheetMonth(line) {
     try {
-      const raw = localStorage.getItem(GSHEET_ACTIVE_MONTH_KEY);
+      const raw = safeGetItem(GSHEET_ACTIVE_MONTH_KEY);
       if (!raw) return null;
       const map = JSON.parse(raw);
       if (!map || typeof map !== 'object') return null;
@@ -1172,14 +1330,14 @@
     const m = Number(month);
     if (!y || y < 2020 || !m || m < 1 || m > 12) return;
     try {
-      const raw = localStorage.getItem(GSHEET_ACTIVE_MONTH_KEY);
+      const raw = safeGetItem(GSHEET_ACTIVE_MONTH_KEY);
       const map = raw ? JSON.parse(raw) : {};
       const entry = { year: y, month: m, updatedAt: new Date().toISOString() };
       if (line) {
         map[canonicalLineName(line) || line] = entry;
       }
       map.__GLOBAL__ = entry;
-      localStorage.setItem(GSHEET_ACTIVE_MONTH_KEY, JSON.stringify(map));
+      safeSetItem(GSHEET_ACTIVE_MONTH_KEY, JSON.stringify(map));
     } catch (_e) { /* ignore */ }
   }
 
@@ -1367,7 +1525,7 @@
 
   function getMasterPool() {
     try {
-      const raw = localStorage.getItem(MASTER_POOL_KEY);
+      const raw = safeGetItem(MASTER_POOL_KEY);
       if (raw) {
         const arr = JSON.parse(raw);
         if (Array.isArray(arr)) {
@@ -1390,7 +1548,7 @@
     }
     syncIdentities(normalized);
     try {
-      localStorage.setItem(MASTER_POOL_KEY, JSON.stringify(normalized));
+      safeSetItem(MASTER_POOL_KEY, JSON.stringify(normalized));
     } catch (e) { /* ignore */ }
     return normalized;
   }
@@ -1404,7 +1562,7 @@
 
     for (const k of candidates) {
       try {
-        const raw = localStorage.getItem(k);
+        const raw = safeGetItem(k);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
@@ -1415,7 +1573,7 @@
             if (norm.length > 0) {
               syncIdentities(norm);
               if (k !== unifiedKey) {
-                localStorage.setItem(unifiedKey, JSON.stringify(norm));
+                safeSetItem(unifiedKey, JSON.stringify(norm));
               }
               return norm;
             }
@@ -1443,8 +1601,8 @@
     syncIdentities(norm);
     const json = JSON.stringify(norm);
     try {
-      localStorage.setItem(`line_mp_unified_${canon}`, json);
-      localStorage.setItem(`line_mp_abs_${canon}`, json);
+      safeSetItem(`line_mp_unified_${canon}`, json);
+      safeSetItem(`line_mp_abs_${canon}`, json);
     } catch (e) { /* ignore */ }
     return norm;
   }
@@ -1455,7 +1613,7 @@
     const master = getMasterPool();
     const masterHasReal = hasRealManpower(master);
     try {
-      const raw = localStorage.getItem(achKey);
+      const raw = safeGetItem(achKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -1478,7 +1636,7 @@
     const norm = (list || []).map(normalizeMpRecord);
     syncIdentities(norm);
     try {
-      localStorage.setItem(`line_mp_ach_${canon}`, JSON.stringify(norm));
+      safeSetItem(`line_mp_ach_${canon}`, JSON.stringify(norm));
     } catch (_e) { /* ignore */ }
     return norm;
   }
@@ -1721,7 +1879,7 @@
   /* ================= TRANSFER LOG & NON-DESTRUCTIVE MIGRATION ================= */
   function loadTransferLog() {
     try {
-      const raw = localStorage.getItem(TRANSFER_LOG_KEY);
+      const raw = safeGetItem(TRANSFER_LOG_KEY);
       if (raw) {
         const arr = JSON.parse(raw);
         if (Array.isArray(arr)) return arr;
@@ -1732,7 +1890,7 @@
 
   function saveTransferLog(logs) {
     try {
-      localStorage.setItem(TRANSFER_LOG_KEY, JSON.stringify((logs || []).slice(-300)));
+      safeSetItem(TRANSFER_LOG_KEY, JSON.stringify((logs || []).slice(-300)));
     } catch (e) { /* ignore */ }
   }
 
@@ -1750,7 +1908,7 @@
 
   function loadMigrationAuditLog() {
     try {
-      const raw = localStorage.getItem(MIGRATION_AUDIT_KEY);
+      const raw = safeGetItem(MIGRATION_AUDIT_KEY);
       if (raw) {
         const arr = JSON.parse(raw);
         if (Array.isArray(arr)) return arr;
@@ -1761,7 +1919,7 @@
 
   function saveMigrationAuditLog(list) {
     try {
-      localStorage.setItem(MIGRATION_AUDIT_KEY, JSON.stringify((list || []).slice(-400)));
+      safeSetItem(MIGRATION_AUDIT_KEY, JSON.stringify((list || []).slice(-400)));
     } catch (_e) { /* ignore */ }
   }
 
@@ -2052,7 +2210,7 @@
     const candidates = [`line_mp_unified_${canon}`, `line_mp_${canon}`, `line_mp_abs_${canon}`];
     for (const k of candidates) {
       try {
-        const raw = localStorage.getItem(k);
+        const raw = safeGetItem(k);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) return parsed.map(normalizeMpRecord);
@@ -2170,7 +2328,7 @@
     return summary;
   }
 
-  /* ================= CROSS-TAB SYNC BROADCAST & ALERT BANNER ================= */
+  /* ================= CROSS-TAB SYNC BROADCAST & SMART CLOUD POLLING ================= */
   let syncBroadcastChannel = null;
   function getSyncChannel() {
     if (!syncBroadcastChannel && typeof BroadcastChannel !== 'undefined') {
@@ -2192,7 +2350,7 @@
     };
 
     try {
-      localStorage.setItem(SYNC_EVENT_KEY, JSON.stringify(eventObj));
+      safeSetItem(SYNC_EVENT_KEY, JSON.stringify(eventObj));
     } catch (e) { /* ignore */ }
 
     const ch = getSyncChannel();
@@ -2200,21 +2358,224 @@
       try { ch.postMessage({ ...eventObj, masterPool: masterSnapshot }); } catch (e) { /* ignore */ }
     }
 
+    // Also notify same-origin parent shell if running inside an iframe
     try {
-      await fetch('/api/sync-broadcast', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...eventObj, masterPool: masterSnapshot })
-      });
-    } catch (e) { /* ignore offline */ }
+      if (window.parent && window.parent !== window) {
+        const targetOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+        window.parent.postMessage({ type: 'mpSyncSignal', event: eventObj, masterPool: masterSnapshot }, targetOrigin);
+      }
+    } catch (_e) { /* ignore */ }
+
+    if (hasApiBackend()) {
+      try {
+        const r = await fetch(appUrl('api/sync-broadcast'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...eventObj, masterPool: masterSnapshot })
+        });
+        if (r && (r.status === 404 || r.status === 405)) {
+          _apiBackendAvailable = false;
+        }
+      } catch (e) { /* ignore offline */ }
+    }
 
     return eventObj;
   }
 
-  function subscribeSyncSignal(onEvent) {
+  let _smartCloudSyncCtrl = null;
+
+  function startSmartCloudSync(options) {
+    const opts = options || {};
+    const onSyncUpdate = typeof opts.onUpdate === 'function' ? opts.onUpdate : () => {};
+
+    if (_smartCloudSyncCtrl) {
+      _smartCloudSyncCtrl.listeners.add(onSyncUpdate);
+      if (opts.line) _smartCloudSyncCtrl.line = canonicalLineName(opts.line) || opts.line;
+      if (opts.mode) _smartCloudSyncCtrl.mode = opts.mode;
+      return _smartCloudSyncCtrl;
+    }
+
+    const ctrl = {
+      mode: opts.mode || ((opts.line || (global.APP_CONFIG && global.APP_CONFIG.line)) ? 'line' : 'master'),
+      line: canonicalLineName(opts.line || (global.APP_CONFIG && global.APP_CONFIG.line) || '') || '',
+      listeners: new Set([onSyncUpdate]),
+      timerId: null,
+      running: false,
+      stopped: false,
+      cycleCount: 0,
+      backoffMs: 0,
+      lastProbeAt: 0,
+      hashes: {
+        master: fnv1aHash(JSON.stringify(getMasterPool())),
+        absByYm: new Map(),
+        achByYm: new Map()
+      }
+    };
+
+    const baseIntervalMs = Number(opts.intervalMs) || (ctrl.mode === 'line' ? 12000 : 22000);
+
+    function emitToListeners(detail) {
+      ctrl.listeners.forEach(fn => {
+        try { fn(detail); } catch (_e) { /* ignore */ }
+      });
+    }
+
+    async function runPollCycle(force) {
+      if (ctrl.stopped || ctrl.running) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      const nowMs = Date.now();
+      if (!force && nowMs - ctrl.lastProbeAt < 4000) return;
+
+      ctrl.running = true;
+      ctrl.lastProbeAt = nowMs;
+      ctrl.cycleCount++;
+
+      try {
+        if (ctrl.mode === 'line' && ctrl.line) {
+          const canon = canonicalLineName(ctrl.line) || ctrl.line;
+          const active = getActiveGsheetMonth(canon) || { year: new Date().getFullYear(), month: new Date().getMonth() + 1 };
+          const y = active.year;
+          const m = active.month;
+          const ymKey = `${canon}_${y}_${pad2(m)}`;
+
+          let absRes = null;
+          let achRes = null;
+          const results = await Promise.allSettled([
+            gsheetGet('abs', { action: 'getAttendance', year: y, month: m, line: canon }, DEFAULT_GSHEET_ABS_URL),
+            gsheetGet('ach', { year: y, month: m, line: canon }, DEFAULT_GSHEET_ACH_URL)
+          ]);
+          if (results[0].status === 'fulfilled') absRes = results[0].value;
+          if (results[1].status === 'fulfilled') achRes = results[1].value;
+
+          let masterChanged = false;
+          let updatedMaster = null;
+          if (ctrl.cycleCount % 3 === 1 || getMasterPool().length === 0) {
+            try {
+              const masterBefore = fnv1aHash(JSON.stringify(getMasterPool()));
+              ctrl.hashes.master = masterBefore;
+              const pulled = await fetchMasterManpowerFromGsheets();
+              const masterAfter = fnv1aHash(JSON.stringify(pulled));
+              if (masterAfter !== masterBefore) {
+                ctrl.hashes.master = masterAfter;
+                masterChanged = true;
+                updatedMaster = pulled;
+                try { validateAndMigrateAllLines(pulled); } catch (_e) { /* ignore */ }
+              }
+            } catch (_e) { /* ignore transient master error */ }
+          }
+
+          let absChanged = false;
+          let parsedAbs = null;
+          if (absRes) {
+            const pAbs = parseAttendanceResponse(absRes);
+            if (pAbs.totalEntries > 0) {
+              const hAbs = fnv1aHash(JSON.stringify(pAbs.parsed));
+              const prevLocalHash = ctrl.hashes.absByYm.get(ymKey) || fnv1aHash(JSON.stringify(loadMonthStore('attendance', canon, y, m, () => ({}))));
+              if (hAbs !== prevLocalHash) {
+                ctrl.hashes.absByYm.set(ymKey, hAbs);
+                mergeAttendanceStoreIntoLocal(canon, y, m, pAbs.parsed);
+                setActiveGsheetMonth(canon, y, m);
+                absChanged = true;
+                parsedAbs = loadMonthStore('attendance', canon, y, m, () => ({}));
+              }
+            }
+          }
+
+          let achChanged = false;
+          let parsedAch = null;
+          if (achRes) {
+            const pAch = parseAchievementResponse(achRes);
+            if (pAch.totalEntries > 0) {
+              const hAch = fnv1aHash(JSON.stringify(pAch.parsed));
+              const prevAchHash = ctrl.hashes.achByYm.get(ymKey) || fnv1aHash(JSON.stringify(loadMonthStore('achievements', canon, y, m, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }))));
+              if (hAch !== prevAchHash) {
+                ctrl.hashes.achByYm.set(ymKey, hAch);
+                mergeAchievementStoreIntoLocal(canon, y, m, pAch.parsed);
+                setActiveGsheetMonth(canon, y, m);
+                achChanged = true;
+                parsedAch = loadMonthStore('achievements', canon, y, m, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
+              }
+            }
+          }
+
+          if (masterChanged || absChanged || achChanged) {
+            emitToListeners({
+              id: `CLOUD_${Date.now()}`,
+              source: 'smart-cloud-sync',
+              line: canon,
+              year: y,
+              month: m,
+              masterChanged,
+              absChanged,
+              achChanged,
+              masterPool: updatedMaster,
+              attendanceStore: parsedAbs,
+              achievementStore: parsedAch
+            });
+          }
+          ctrl.backoffMs = 0;
+        } else {
+          // Master pool lightweight probe
+          const prevHash = fnv1aHash(JSON.stringify(getMasterPool()));
+          ctrl.hashes.master = prevHash;
+          const pulled = await fetchMasterManpowerFromGsheets();
+          const nextHash = fnv1aHash(JSON.stringify(pulled));
+          if (nextHash !== prevHash) {
+            ctrl.hashes.master = nextHash;
+            try { validateAndMigrateAllLines(pulled); } catch (_e) { /* ignore */ }
+            emitToListeners({
+              id: `CLOUD_MASTER_${Date.now()}`,
+              source: 'smart-cloud-sync',
+              masterChanged: true,
+              masterPool: pulled
+            });
+          }
+          ctrl.backoffMs = 0;
+        }
+      } catch (_err) {
+        ctrl.backoffMs = Math.min(45000, ctrl.backoffMs ? ctrl.backoffMs * 2 : baseIntervalMs);
+      } finally {
+        ctrl.running = false;
+        scheduleNext();
+      }
+    }
+
+    function scheduleNext() {
+      if (ctrl.stopped) return;
+      if (ctrl.timerId) clearTimeout(ctrl.timerId);
+      const delay = Math.max(8000, ctrl.backoffMs || baseIntervalMs);
+      ctrl.timerId = setTimeout(() => runPollCycle(false), delay);
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          runPollCycle(true);
+        }
+      });
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', () => runPollCycle(false));
+    }
+
+    ctrl.triggerNow = () => runPollCycle(true);
+    ctrl.stop = () => {
+      ctrl.stopped = true;
+      if (ctrl.timerId) clearTimeout(ctrl.timerId);
+    };
+
+    _smartCloudSyncCtrl = ctrl;
+    scheduleNext();
+    return ctrl;
+  }
+
+  function subscribeSyncSignal(onEvent, options) {
+    const opts = options || {};
     let lastHandledId = '';
     try {
-      const existing = localStorage.getItem(SYNC_EVENT_KEY);
+      const existing = safeGetItem(SYNC_EVENT_KEY);
       if (existing) lastHandledId = JSON.parse(existing).id || '';
     } catch (e) { /* ignore */ }
 
@@ -2224,34 +2585,63 @@
       onEvent(ev);
     }
 
-    // 1. BroadcastChannel (same-origin tabs & iframes)
+    // 1. BroadcastChannel (same-origin tabs & iframes when permitted)
     const ch = getSyncChannel();
     if (ch) {
-      ch.addEventListener('message', (e) => dispatch(e.data));
+      try {
+        ch.addEventListener('message', (e) => dispatch(e.data));
+      } catch (_e) { /* ignore */ }
     }
 
-    // 2. localStorage storage event (other tabs)
-    window.addEventListener('storage', (e) => {
-      if (e.key === SYNC_EVENT_KEY && e.newValue) {
+    // 2. safe localStorage storage event (other tabs)
+    safeAddStorageListener((e) => {
+      if (e && e.key === SYNC_EVENT_KEY && e.newValue) {
         try { dispatch(JSON.parse(e.newValue)); } catch (err) { /* ignore */ }
       }
     });
 
-    // 3. Server-Sent Events (cross-window / cross-browser realtime push)
-    if (typeof EventSource !== 'undefined') {
+    // 3. Realtime sync transport:
+    //    - On Express backend: Server-Sent Events (/api/sync-events), auto-falling back to Smart Cloud Polling if unavailable
+    //    - On Static Hosting (GitHub Pages, etc.): Smart Cloud Polling directly to Google Apps Script (no failing SSE requests!)
+    const startCloudFallback = () => {
+      if (opts.disableCloudPoll || isEmbeddedChild()) return;
+      startSmartCloudSync({
+        mode: opts.mode,
+        line: opts.line,
+        intervalMs: opts.intervalMs,
+        onUpdate: (ev) => dispatch(ev)
+      });
+    };
+
+    if (hasApiBackend() && typeof EventSource !== 'undefined') {
       try {
-        const es = new EventSource('/api/sync-events');
+        const es = new EventSource(appUrl('api/sync-events'));
+        let sseErrors = 0;
         es.addEventListener('mp-sync', (e) => {
+          sseErrors = 0;
           try { dispatch(JSON.parse(e.data)); } catch (err) { /* ignore */ }
         });
-      } catch (e) { /* ignore */ }
+        es.addEventListener('open', () => { sseErrors = 0; });
+        es.onerror = () => {
+          sseErrors++;
+          if (es.readyState === 2 || sseErrors >= 2) {
+            try { es.close(); } catch (_err) { /* ignore */ }
+            _apiBackendAvailable = false;
+            startCloudFallback();
+          }
+        };
+      } catch (e) {
+        startCloudFallback();
+      }
+    } else {
+      startCloudFallback();
     }
   }
 
-  function mountSyncBanner(activeLine, onRefreshCallback) {
+  function mountSyncBanner(activeLine, onRefreshCallback, options) {
+    const opts = options || {};
     subscribeSyncSignal((ev) => {
-      // If event came over SSE from another browser with a fresh masterPool, apply it to localStorage immediately
-      if (Array.isArray(ev.masterPool) && ev.masterPool.length > 0) {
+      if (Array.isArray(ev.masterPool) && ev.masterPool.length > 0 && !ev.masterChanged) {
         try {
           validateAndMigrateAllLines(ev.masterPool);
         } catch (_e) { /* ignore */ }
@@ -2262,6 +2652,10 @@
       } else {
         window.location.reload();
       }
+    }, {
+      line: activeLine || opts.line,
+      mode: opts.mode || (activeLine ? 'line' : 'master'),
+      disableCloudPoll: Boolean(opts.disableCloudPoll)
     });
   }
 
@@ -2371,7 +2765,7 @@
     const keys = [`target_proses_${canon}`, `target_proses_cfg_${canon}`];
     for (const k of keys) {
       try {
-        const raw = localStorage.getItem(k);
+        const raw = safeGetItem(k);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && (parsed.main || parsed.matrix)) {
@@ -2785,7 +3179,7 @@
           cfg.matrix[sec] = { lt1m: 70, '1_3m': 80, '4_6m': 90, '6_12m': 95, gt1y: 100 };
         }
       });
-      localStorage.setItem(`target_proses_cfg_${line}`, JSON.stringify(cfg));
+      safeSetItem(`target_proses_cfg_${line}`, JSON.stringify(cfg));
 
       // Seed past 45 days (linked Attendance -> Achievement strictly for 'H' days!)
       const attMonths = {};
@@ -2861,6 +3255,18 @@
   }
 
   global.MonitoringCommon = {
+    APP_BASE_PATH,
+    appUrl,
+    isStaticHosting,
+    hasApiBackend,
+    isEmbeddedChild,
+    safeGetItem,
+    safeSetItem,
+    safeRemoveItem,
+    safeListKeys,
+    safeAddStorageListener,
+    fnv1aHash,
+    startSmartCloudSync,
     MONTH_LABELS,
     MONTH_SHORT,
     TENURE_BUCKETS,

@@ -48,7 +48,8 @@
     const frame = document.getElementById(mod === 'ach' ? 'frameAch' : 'frameAbs');
     if (frame && frame.contentWindow) {
       try {
-        frame.contentWindow.postMessage(payload, '*');
+        const targetOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+        frame.contentWindow.postMessage(payload, targetOrigin);
       } catch (_e) { /* ignore */ }
     }
   }
@@ -112,8 +113,8 @@
       </header>
 
       <div class="workspace-stack">
-        <iframe id="frameAbs" class="workspace-pane ${activeModule === 'abs' ? 'active' : ''}" src="/abs/abs-${lineCode}.html?embedded=1${modeQs}" title="Absensi Line ${C.escapeHtml(canonLine)}"></iframe>
-        <iframe id="frameAch" class="workspace-pane ${activeModule === 'ach' ? 'active' : ''}" src="/ach/ach-${lineCode}.html?embedded=1${modeQs}" title="Achievements Line ${C.escapeHtml(canonLine)}"></iframe>
+        <iframe id="frameAbs" class="workspace-pane ${activeModule === 'abs' ? 'active' : ''}" src="${C.appUrl(`abs/abs-${lineCode}.html?embedded=1${modeQs}`)}" title="Absensi Line ${C.escapeHtml(canonLine)}"></iframe>
+        <iframe id="frameAch" class="workspace-pane ${activeModule === 'ach' ? 'active' : ''}" src="${C.appUrl(`ach/ach-${lineCode}.html?embedded=1${modeQs}`)}" title="Achievements Line ${C.escapeHtml(canonLine)}"></iframe>
       </div>
     `;
 
@@ -144,23 +145,106 @@
       });
     }
 
-    // Realtime sync propagation from Distribusi MP to both Absensi & Achievements frames
+    // Realtime sync propagation (Distribusi MP / Smart Cloud Polling) to both Absensi & Achievements frames
     C.subscribeSyncSignal((ev) => {
-      if (Array.isArray(ev.masterPool) && ev.masterPool.length > 0) {
+      if (ev && ev.source === 'smart-cloud-sync') {
+        const payload = {
+          type: 'cloudDataUpdated',
+          line: canonLine,
+          year: ev.year,
+          month: ev.month,
+          masterChanged: Boolean(ev.masterChanged),
+          absChanged: Boolean(ev.absChanged),
+          achChanged: Boolean(ev.achChanged),
+          masterPool: ev.masterPool || null,
+          attendanceStore: ev.attendanceStore || null,
+          achievementStore: ev.achievementStore || null
+        };
+        postToFrame('abs', payload);
+        postToFrame('ach', payload);
+        return;
+      }
+
+      if (Array.isArray(ev?.masterPool) && ev.masterPool.length > 0) {
         try { C.validateAndMigrateAllLines(ev.masterPool); } catch (_e) { /* ignore */ }
       }
-      postToFrame('abs', { type: 'refreshRoster' });
-      postToFrame('ach', { type: 'refreshRoster' });
-    });
+      const rosterPayload = {
+        type: 'refreshRoster',
+        masterPool: Array.isArray(ev?.masterPool) && ev.masterPool.length > 0 ? ev.masterPool : C.getMasterPool(),
+        lineRoster: C.loadLineRoster(canonLine),
+        achRoster: C.loadAchievementLineRoster(canonLine)
+      };
+      postToFrame('abs', rosterPayload);
+      postToFrame('ach', rosterPayload);
+    }, { mode: 'line', line: canonLine });
 
     window.addEventListener('message', (e) => {
+      if (e.origin && window.location.origin && window.location.origin !== 'null' && e.origin !== window.location.origin) {
+        return;
+      }
       const msg = e && e.data;
       if (!msg || typeof msg !== 'object') return;
+
       if (msg.type === 'attendanceUpdated') {
-        postToFrame('ach', { type: 'refreshAttendanceGate' });
+        if (Array.isArray(msg.months)) {
+          msg.months.forEach(item => {
+            if (item && item.year && item.month && item.attendanceStore) {
+              C.saveMonthStore('attendance', canonLine, item.year, item.month, item.attendanceStore);
+            }
+          });
+        } else if (msg.year && msg.month && msg.attendanceStore) {
+          C.saveMonthStore('attendance', canonLine, msg.year, msg.month, msg.attendanceStore);
+        }
+        if (msg.year && msg.month && msg.attendanceMeta) {
+          C.saveMonthStore('attendance_meta', canonLine, msg.year, msg.month, msg.attendanceMeta);
+        }
+        if (msg.ccKey && Array.isArray(msg.ccSelected)) {
+          C.safeSetItem(msg.ccKey, JSON.stringify(msg.ccSelected));
+        }
+
+        if (msg.sourceModule !== 'ach') {
+          postToFrame('ach', { ...msg, type: 'refreshAttendanceGate' });
+        }
+        if (msg.sourceModule === 'ach') {
+          postToFrame('abs', { ...msg, type: 'refreshAttendanceFromParent' });
+        }
+      } else if (msg.type === 'achievementUpdated') {
+        if (Array.isArray(msg.months)) {
+          msg.months.forEach(item => {
+            if (item && item.year && item.month && item.achievementStore) {
+              C.saveMonthStore('achievements', canonLine, item.year, item.month, item.achievementStore);
+            }
+          });
+        } else if (msg.year && msg.month && msg.achievementStore) {
+          C.saveMonthStore('achievements', canonLine, msg.year, msg.month, msg.achievementStore);
+        }
+      } else if (msg.type === 'targetConfigUpdated' && msg.targetConfig) {
+        C.safeSetItem(`target_proses_${canonLine}`, JSON.stringify(msg.targetConfig));
       } else if (msg.type === 'rosterUpdated') {
-        postToFrame('abs', { type: 'refreshRoster' });
-        postToFrame('ach', { type: 'refreshRoster' });
+        if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
+          C.saveMasterPool(msg.masterPool);
+        }
+        if (Array.isArray(msg.lineRoster)) {
+          C.saveLineRoster(canonLine, msg.lineRoster);
+        }
+        if (Array.isArray(msg.achRoster)) {
+          C.saveAchievementLineRoster(canonLine, msg.achRoster);
+        }
+        const rosterPayload = { ...msg, type: 'refreshRoster' };
+        if (msg.sourceModule !== 'abs') postToFrame('abs', rosterPayload);
+        if (msg.sourceModule !== 'ach') postToFrame('ach', rosterPayload);
+      } else if (msg.type === 'mpSyncSignal') {
+        if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
+          try { C.validateAndMigrateAllLines(msg.masterPool); } catch (_err) { /* ignore */ }
+        }
+        const rosterPayload = {
+          type: 'refreshRoster',
+          masterPool: Array.isArray(msg.masterPool) ? msg.masterPool : C.getMasterPool(),
+          lineRoster: C.loadLineRoster(canonLine),
+          achRoster: C.loadAchievementLineRoster(canonLine)
+        };
+        postToFrame('abs', rosterPayload);
+        postToFrame('ach', rosterPayload);
       } else if (msg.type === 'switchModule' && (msg.module === 'abs' || msg.module === 'ach')) {
         switchModule(msg.module);
       } else if (msg.type === 'viewSynced' && msg.module && msg.view) {

@@ -574,7 +574,7 @@
         </div>
 
         <div class="header-right">
-          ${showHomeBtn ? `<a href="/index.html" class="btn">${C.ICONS.home}<span>Portal</span></a>` : ''}
+          ${showHomeBtn ? `<a href="${C.appUrl('index.html')}" class="btn">${C.ICONS.home}<span>Portal</span></a>` : ''}
           <button type="button" class="btn" id="btnPullDossierGsheets" title="Tarik ulang data terbaru dari Google Sheets">${C.ICONS.refresh}<span>Sync GSheets</span></button>
           <button type="button" class="btn" id="btnExportAllSummary" title="Export Ringkasan Excel Semua MP">${C.ICONS.excel}<span>Export Semua</span></button>
           <button type="button" class="btn btn-primary" id="btnExportSelectedMp" title="Export Dossier MP Terpilih">${C.ICONS.excel}<span>Export MP</span></button>
@@ -892,8 +892,8 @@
         </div>
 
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <a href="/abs/abs-${lineCode}.html" class="btn btn-xs">Buka Absensi ${C.escapeHtml(mp.line)}</a>
-          <a href="/ach/ach-${lineCode}.html" class="btn btn-xs">Buka Achievements ${C.escapeHtml(mp.line)}</a>
+          <a href="${C.appUrl(`abs/abs-${lineCode}.html`)}" class="btn btn-xs">Buka Absensi ${C.escapeHtml(mp.line)}</a>
+          <a href="${C.appUrl(`ach/ach-${lineCode}.html`)}" class="btn btn-xs">Buka Achievements ${C.escapeHtml(mp.line)}</a>
         </div>
       </div>
 

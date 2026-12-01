@@ -640,7 +640,52 @@
     window.setTimeout(run, 24);
   }
 
-  /* ================= EXPORT EXCEL (MULTI-SHEET VIA EXCELJS API) ================= */
+  function exportResumeExcelFallback(report) {
+    const lines = report?.lineBreakdown || [];
+    const absences = report?.absences || [];
+    const summaryRows = lines.map(l => `
+      <tr>
+        <td>${C.escapeHtml(l.line)}</td>
+        <td>${l.mpCount || 0}</td>
+        <td>${l.hadir || 0}</td>
+        <td>${l.sakit || 0}</td>
+        <td>${l.izin || 0}</td>
+        <td>${l.cuti || 0}</td>
+        <td>${l.alpha || 0}</td>
+        <td>${l.gh || 0}</td>
+        <td>${l.attPct != null ? l.attPct + '%' : '-'}</td>
+        <td>${l.totalOut || 0}</td>
+        <td>${l.totalWos || 0}</td>
+        <td>${l.totalDt || 0}</td>
+      </tr>
+    `).join('');
+    const absRows = absences.slice(0, 1500).map(a => `
+      <tr>
+        <td>${C.escapeHtml(a.date || '')}</td>
+        <td>${C.escapeHtml(a.line || '')}</td>
+        <td>${C.escapeHtml(a.nik || '')}</td>
+        <td>${C.escapeHtml(a.name || '')}</td>
+        <td>${C.escapeHtml(a.shift || '')}</td>
+        <td>${C.escapeHtml(a.status || '')}</td>
+      </tr>
+    `).join('');
+    const bodyHtml = `
+      <h4>Ringkasan Per Line (${C.escapeHtml(report?.meta?.periodLabel || '')})</h4>
+      <table>
+        <thead><tr><th>Line</th><th>MP</th><th>H</th><th>S</th><th>I</th><th>C</th><th>A</th><th>GH</th><th>% Hadir</th><th>Output</th><th>WOS</th><th>Downtime</th></tr></thead>
+        <tbody>${summaryRows}</tbody>
+      </table>
+      <h4>Daftar Ketidakhadiran (${absences.length} catatan)</h4>
+      <table>
+        <thead><tr><th>Tanggal</th><th>Line</th><th>NIK</th><th>Nama</th><th>Shift</th><th>Status</th></tr></thead>
+        <tbody>${absRows}</tbody>
+      </table>
+    `;
+    const fname = (report?.meta?.filename || 'Resume_Laporan_Produksi.xls').replace(/\.xlsx$/i, '.xls');
+    C.exportHtmlTableToExcel(`Resume Laporan Produksi — ${report?.meta?.periodLabel || ''}`, bodyHtml, fname);
+  }
+
+  /* ================= EXPORT EXCEL (MULTI-SHEET VIA EXCELJS API + STATIC FALLBACK) ================= */
   async function exportResumeExcel(report, triggerBtn) {
     if (triggerBtn) {
       triggerBtn.disabled = true;
@@ -648,7 +693,12 @@
       triggerBtn.innerHTML = `${C.ICONS.refresh}<span>Menyusun Excel...</span>`;
     }
     try {
-      const res = await fetch('/api/export-resume-excel', {
+      if (!C.hasApiBackend()) {
+        exportResumeExcelFallback(report);
+        C.showToast('File Excel laporan berhasil diunduh.');
+        return;
+      }
+      const res = await fetch(C.appUrl('api/export-resume-excel'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(report)
@@ -658,7 +708,8 @@
       C.downloadBlob(blob, report.meta.filename || 'Resume_Laporan_Produksi.xlsx');
       C.showToast('File Excel multi-sheet berhasil diunduh.');
     } catch (err) {
-      C.showToast(`Gagal mengekspor Excel: ${err.message || 'coba lagi'}`);
+      exportResumeExcelFallback(report);
+      C.showToast('File Excel laporan berhasil diunduh (mode statis).');
     } finally {
       if (triggerBtn) {
         triggerBtn.disabled = false;
@@ -667,7 +718,7 @@
     }
   }
 
-  /* ================= EXPORT PDF (SERVER-SIDE JSPDF + AUTOTABLE API) ================= */
+  /* ================= EXPORT PDF (SERVER-SIDE JSPDF + PRINT FALLBACK ON STATIC HOSTING) ================= */
   async function exportResumePdf(report, triggerBtn) {
     if (triggerBtn) {
       triggerBtn.disabled = true;
@@ -675,7 +726,12 @@
       triggerBtn.innerHTML = `${C.ICONS.refresh}<span>Menyusun PDF...</span>`;
     }
     try {
-      const res = await fetch('/api/export-resume-pdf', {
+      if (!C.hasApiBackend()) {
+        window.print();
+        C.showToast('Dialog Cetak / Simpan sebagai PDF dibuka.');
+        return;
+      }
+      const res = await fetch(C.appUrl('api/export-resume-pdf'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(report)
@@ -688,7 +744,8 @@
       C.downloadBlob(blob, baseFilename);
       C.showToast('Laporan PDF berhasil diunduh.');
     } catch (err) {
-      C.showToast(`Gagal mengekspor PDF: ${err.message || 'coba lagi'}`);
+      window.print();
+      C.showToast('Dialog Cetak / Simpan sebagai PDF dibuka.');
     } finally {
       if (triggerBtn) {
         triggerBtn.disabled = false;
@@ -761,7 +818,7 @@
             </button>
             ${isModal
               ? `<button type="button" class="modal-close" id="resBtnCloseModal" aria-label="Tutup">${C.ICONS.close}</button>`
-              : (showHomeBtn ? `<a href="/index.html" class="btn">${C.ICONS.home}<span>Portal</span></a>` : '')
+              : (showHomeBtn ? `<a href="${C.appUrl('index.html')}" class="btn">${C.ICONS.home}<span>Portal</span></a>` : '')
             }
           </div>
         </header>

@@ -67,9 +67,18 @@
     return `cc_sel_abs_${ACTIVE_LINE}_${dateVal}`;
   }
 
+  function notifyParent(payload) {
+    if (window.parent && window.parent !== window) {
+      try {
+        const targetOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+        window.parent.postMessage(payload, targetOrigin);
+      } catch (_e) { /* ignore */ }
+    }
+  }
+
   function loadCcSelection(dateVal) {
     try {
-      const raw = localStorage.getItem(getCcPersistKey(dateVal));
+      const raw = C.safeGetItem(getCcPersistKey(dateVal));
       if (raw) {
         const arr = JSON.parse(raw);
         if (Array.isArray(arr)) return new Set(arr);
@@ -80,7 +89,7 @@
 
   function saveCcSelection(dateVal) {
     try {
-      localStorage.setItem(getCcPersistKey(dateVal), JSON.stringify(Array.from(ccSelectedNiks)));
+      C.safeSetItem(getCcPersistKey(dateVal), JSON.stringify(Array.from(ccSelectedNiks)));
     } catch (e) { /* ignore */ }
   }
 
@@ -125,7 +134,7 @@
           <div class="header-center">
             <div class="module-switch" role="tablist" aria-label="Pilih Modul">
               <span class="module-switch-btn active-abs" aria-current="page">Absensi</span>
-              <a href="/line.html?line=${lineCode}&module=ach${IS_LEADER ? '&mode=leader' : ''}" class="module-switch-btn" title="Beralih ke Achievements Line ${C.escapeHtml(ACTIVE_LINE)}">Achievements</a>
+              <a href="${C.appUrl(`line.html?line=${lineCode}&module=ach${IS_LEADER ? '&mode=leader' : ''}`)}" class="module-switch-btn" title="Beralih ke Achievements Line ${C.escapeHtml(ACTIVE_LINE)}">Achievements</a>
             </div>
             <nav class="nav-tabs" aria-label="Tampilan">
               <button type="button" class="nav-tab active" data-view="grid" id="tabBtnGrid">Sheet Grid</button>
@@ -763,58 +772,76 @@
     return C.gsheetGet('abs', { action: 'getAttendance', year: y, month: m, line: ACTIVE_LINE }, SCRIPT_URL)
       .then(res => {
         const result = C.parseAttendanceResponse(res);
-        if (result.totalEntries > 0) {
-          mergeParsedAttendance(y, m, result.parsed);
-          C.setActiveGsheetMonth(ACTIVE_LINE, y, m);
-          if (result.activeNiks && result.activeNiks.length > 0 && masterManpowerPool.length > 0) {
-            initDefaultLineManpower(result.activeNiks);
-            populateSectionDropdowns();
+          if (result.totalEntries > 0) {
+            mergeParsedAttendance(y, m, result.parsed);
+            C.setActiveGsheetMonth(ACTIVE_LINE, y, m);
+            if (result.activeNiks && result.activeNiks.length > 0 && masterManpowerPool.length > 0) {
+              initDefaultLineManpower(result.activeNiks);
+              populateSectionDropdowns();
+            }
+            notifyParent({
+              type: 'attendanceUpdated',
+              sourceModule: 'abs',
+              line: ACTIVE_LINE,
+              year: y,
+              month: m,
+              attendanceStore: getMonthData(y, m),
+              silentSync: true
+            });
+            if (!silent && y === currentYear && m === currentMonth) {
+              renderTable();
+              if (activeView === 'charts') renderDashboardCharts();
+              if (activeView === 'dossier') renderDossierTable();
+            }
+            return result;
           }
-          if (!silent && y === currentYear && m === currentMonth) {
-            renderTable();
-            if (activeView === 'charts') renderDashboardCharts();
-            if (activeView === 'dossier') renderDossierTable();
-          }
-          return result;
-        }
 
-        // If requested month has 0 records on initial load, probe GSheets default active sheet (no year/month)
-        if (autoDetectActiveMonth) {
-          return C.gsheetGet('abs', { action: 'getAttendance', line: ACTIVE_LINE }, SCRIPT_URL)
-            .then(fallbackRes => {
-              const fb = C.parseAttendanceResponse(fallbackRes);
-              if (fb.totalEntries > 0 && fb.year && fb.month) {
-                const prevLabel = `${C.MONTH_LABELS[m - 1]} ${y}`;
-                mergeParsedAttendance(fb.year, fb.month, fb.parsed);
-                C.setActiveGsheetMonth(ACTIVE_LINE, fb.year, fb.month);
-                if (fb.activeNiks && fb.activeNiks.length > 0 && masterManpowerPool.length > 0) {
-                  initDefaultLineManpower(fb.activeNiks);
-                  populateSectionDropdowns();
+          // If requested month has 0 records on initial load, probe GSheets default active sheet (no year/month)
+          if (autoDetectActiveMonth) {
+            return C.gsheetGet('abs', { action: 'getAttendance', line: ACTIVE_LINE }, SCRIPT_URL)
+              .then(fallbackRes => {
+                const fb = C.parseAttendanceResponse(fallbackRes);
+                if (fb.totalEntries > 0 && fb.year && fb.month) {
+                  const prevLabel = `${C.MONTH_LABELS[m - 1]} ${y}`;
+                  mergeParsedAttendance(fb.year, fb.month, fb.parsed);
+                  C.setActiveGsheetMonth(ACTIVE_LINE, fb.year, fb.month);
+                  if (fb.activeNiks && fb.activeNiks.length > 0 && masterManpowerPool.length > 0) {
+                    initDefaultLineManpower(fb.activeNiks);
+                    populateSectionDropdowns();
+                  }
+                  if (fb.year !== currentYear || fb.month !== currentMonth) {
+                    currentYear = fb.year;
+                    currentMonth = fb.month;
+                    pickerYear = currentYear;
+                    updateMonthPickerLabel();
+                    const daysInFb = new Date(currentYear, currentMonth, 0).getDate();
+                    const ds = document.getElementById('dossierStartDate');
+                    const de = document.getElementById('dossierEndDate');
+                    if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
+                    if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInFb)}`;
+                  }
+                  notifyParent({
+                    type: 'attendanceUpdated',
+                    sourceModule: 'abs',
+                    line: ACTIVE_LINE,
+                    year: fb.year,
+                    month: fb.month,
+                    attendanceStore: getMonthData(fb.year, fb.month),
+                    silentSync: true
+                  });
+                  if (!silent) {
+                    pendingGridEntrance = true;
+                    renderTable();
+                    if (activeView === 'charts') renderDashboardCharts();
+                    if (activeView === 'dossier') renderDossierTable();
+                    C.showToast(`Data ${prevLabel} kosong — menampilkan bulan aktif GSheets (${C.MONTH_LABELS[currentMonth - 1]} ${currentYear}, ${fb.totalEntries} catatan).`);
+                  }
+                  return fb;
                 }
-                if (fb.year !== currentYear || fb.month !== currentMonth) {
-                  currentYear = fb.year;
-                  currentMonth = fb.month;
-                  pickerYear = currentYear;
-                  updateMonthPickerLabel();
-                  const daysInFb = new Date(currentYear, currentMonth, 0).getDate();
-                  const ds = document.getElementById('dossierStartDate');
-                  const de = document.getElementById('dossierEndDate');
-                  if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
-                  if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInFb)}`;
-                }
-                if (!silent) {
-                  pendingGridEntrance = true;
-                  renderTable();
-                  if (activeView === 'charts') renderDashboardCharts();
-                  if (activeView === 'dossier') renderDossierTable();
-                  C.showToast(`Data ${prevLabel} kosong — menampilkan bulan aktif GSheets (${C.MONTH_LABELS[currentMonth - 1]} ${currentYear}, ${fb.totalEntries} catatan).`);
-                }
-                return fb;
-              }
-              return result;
-            })
-            .catch(() => result);
-        }
+                return result;
+              })
+              .catch(() => result);
+          }
         return result;
       })
       .catch(() => { /* offline fallback */ });
@@ -1412,6 +1439,8 @@
       }
     });
 
+    let ccPayloadList = null;
+    const ccStorageKey = `cc_sel_ach_${ACTIVE_LINE}_${dateVal}`;
     if (inputModeType === 'CC') {
       const selectedSet = new Set(rows.map(r => r.dataset.nik));
       lineManpowerList.forEach(mp => {
@@ -1420,18 +1449,27 @@
           records.push({ nik: mp.nik, status: 'LIBUR', shift: 'CC', value: 'LIBUR' });
         }
       });
+      ccPayloadList = Array.from(selectedSet);
       // Sync CC participants key so Achievements CC picks them up seamlessly
       try {
-        localStorage.setItem(`cc_sel_ach_${ACTIVE_LINE}_${dateVal}`, JSON.stringify(Array.from(selectedSet)));
+        C.safeSetItem(ccStorageKey, JSON.stringify(ccPayloadList));
       } catch (e) { /* ignore */ }
     }
 
     saveMonthData(y, m);
     C.saveAttendanceMeta(ACTIVE_LINE, y, m, d, { mode: inputModeType, shift: shiftLabel });
     postAttendanceBatch(y, m, d, shiftLabel, records);
-    if (window.parent && window.parent !== window) {
-      try { window.parent.postMessage({ type: 'attendanceUpdated' }, '*'); } catch (_e) { /* ignore */ }
-    }
+    notifyParent({
+      type: 'attendanceUpdated',
+      sourceModule: 'abs',
+      line: ACTIVE_LINE,
+      year: y,
+      month: m,
+      attendanceStore: getMonthData(y, m),
+      attendanceMeta: C.loadAttendanceMeta(ACTIVE_LINE, y, m),
+      ccKey: ccPayloadList ? ccStorageKey : undefined,
+      ccSelected: ccPayloadList || undefined
+    });
 
     if (y === currentYear && m === currentMonth) {
       renderTable();
@@ -1580,9 +1618,11 @@
       if (val) byDate[iso].records.push({ nik, status: val, shift: 'BULK', value: val });
     });
 
+    const syncedMonths = [];
     touchedMonths.forEach(ym => {
       const [y, m] = ym.split('_').map(Number);
       saveMonthData(y, m);
+      syncedMonths.push({ year: y, month: m, attendanceStore: getMonthData(y, m) });
     });
 
     Object.values(byDate).forEach(group => {
@@ -1592,9 +1632,12 @@
     renderTable();
     if (activeView === 'charts') renderDashboardCharts();
     if (activeView === 'dossier') renderDossierTable();
-    if (window.parent && window.parent !== window) {
-      try { window.parent.postMessage({ type: 'attendanceUpdated' }, '*'); } catch (_e) { /* ignore */ }
-    }
+    notifyParent({
+      type: 'attendanceUpdated',
+      sourceModule: 'abs',
+      line: ACTIVE_LINE,
+      months: syncedMonths
+    });
     closeBulkEditModal();
     C.showToast('Perubahan multi-hari berhasil disimpan.');
   }
@@ -2054,9 +2097,7 @@
     refreshTodayBtn();
     if (view === 'charts') renderDashboardCharts();
     if (view === 'dossier') renderDossierTable();
-    if (window.parent && window.parent !== window) {
-      try { window.parent.postMessage({ type: 'viewSynced', module: 'abs', view }, '*'); } catch (_e) { /* ignore */ }
-    }
+    notifyParent({ type: 'viewSynced', module: 'abs', view });
   }
 
   function exportGridCsv() {
@@ -2328,6 +2369,13 @@
       if (!pendingDeleteNik) return;
       lineManpowerList = lineManpowerList.filter(m => m.nik !== pendingDeleteNik);
       C.saveLineRoster(ACTIVE_LINE, lineManpowerList);
+      notifyParent({
+        type: 'rosterUpdated',
+        sourceModule: 'abs',
+        line: ACTIVE_LINE,
+        lineRoster: lineManpowerList,
+        masterPool: masterManpowerPool
+      });
       cancelDeleteMp();
       populateSectionDropdowns();
       renderMpManagementList();
@@ -2344,6 +2392,13 @@
       lineManpowerList.push({ ...mp, shift: selShift });
       lineManpowerList.sort((a, b) => a.shift.localeCompare(b.shift) || a.name.localeCompare(b.name));
       C.saveLineRoster(ACTIVE_LINE, lineManpowerList);
+      notifyParent({
+        type: 'rosterUpdated',
+        sourceModule: 'abs',
+        line: ACTIVE_LINE,
+        lineRoster: lineManpowerList,
+        masterPool: masterManpowerPool
+      });
       populateSectionDropdowns();
       renderGdocsPoolList();
       renderTable();
@@ -2365,6 +2420,9 @@
     bindTableHoverPopovers();
 
     window.addEventListener('message', (e) => {
+      if (e.origin && window.location.origin && window.location.origin !== 'null' && e.origin !== window.location.origin) {
+        return;
+      }
       const msg = e && e.data;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'setView' && msg.view) {
@@ -2377,13 +2435,51 @@
         refreshTodayBtn();
         if (activeView === 'charts') renderDashboardCharts();
         if (activeView === 'dossier') renderDossierTable();
+      } else if (msg.type === 'refreshAttendanceFromParent') {
+        if (Array.isArray(msg.months)) {
+          msg.months.forEach(item => {
+            if (item && item.year && item.month && item.attendanceStore) {
+              C.saveMonthStore('attendance', ACTIVE_LINE, item.year, item.month, item.attendanceStore);
+              delete monthDataCache[getMonthKey(item.year, item.month)];
+            }
+          });
+        } else if (msg.year && msg.month && msg.attendanceStore) {
+          C.saveMonthStore('attendance', ACTIVE_LINE, msg.year, msg.month, msg.attendanceStore);
+          delete monthDataCache[getMonthKey(msg.year, msg.month)];
+        }
+        if (msg.year && msg.month && msg.attendanceMeta) {
+          C.saveMonthStore('attendance_meta', ACTIVE_LINE, msg.year, msg.month, msg.attendanceMeta);
+        }
+        renderTable();
+        if (activeView === 'charts') renderDashboardCharts();
+        if (activeView === 'dossier') renderDossierTable();
+      } else if (msg.type === 'cloudDataUpdated') {
+        if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
+          C.saveMasterPool(msg.masterPool);
+          masterManpowerPool = C.getMasterPool();
+          initDefaultLineManpower([]);
+        }
+        if (msg.year && msg.month && msg.attendanceStore) {
+          C.saveMonthStore('attendance', ACTIVE_LINE, msg.year, msg.month, msg.attendanceStore);
+          delete monthDataCache[getMonthKey(msg.year, msg.month)];
+        }
+        populateSectionDropdowns();
+        renderTable();
+        if (activeView === 'charts') renderDashboardCharts();
+        if (activeView === 'dossier') renderDossierTable();
       } else if (msg.type === 'refreshRoster') {
-        reloadFromUnifiedStorage();
+        if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
+          C.saveMasterPool(msg.masterPool);
+        }
+        if (Array.isArray(msg.lineRoster)) {
+          C.saveLineRoster(ACTIVE_LINE, msg.lineRoster);
+        }
+        reloadFromUnifiedStorage(Boolean(msg.silentSync));
       }
     });
   }
 
-  function reloadFromUnifiedStorage() {
+  function reloadFromUnifiedStorage(silent) {
     masterManpowerPool = C.getMasterPool();
     lineManpowerList = C.loadLineRoster(ACTIVE_LINE);
     monthDataCache = {};
@@ -2391,7 +2487,9 @@
     renderTable();
     if (activeView === 'charts') renderDashboardCharts();
     if (activeView === 'dossier') renderDossierTable();
-    C.showToast(`Line ${ACTIVE_LINE} telah diperbarui sesuai Distribusi MP terbaru (data historis aman).`);
+    if (!silent) {
+      C.showToast(`Line ${ACTIVE_LINE} telah diperbarui sesuai Distribusi MP terbaru (data historis aman).`);
+    }
   }
 
   function init() {
