@@ -8,7 +8,7 @@
   };
 
   const ACTIVE_LINE = CFG.line;
-  const SCRIPT_URL = CFG.scriptUrl;
+  const SCRIPT_URL = (window.MONITORING_CONFIG && window.MONITORING_CONFIG.absScriptUrl) || CFG.scriptUrl || C.DEFAULT_GSHEET_ABS_URL;
   const STORE_PREFIX = 'attendance';
   const URL_PARAMS = new URLSearchParams(window.location.search);
   const APP_MODE = URL_PARAMS.get('mode') === 'leader' ? 'leader' : 'line';
@@ -153,6 +153,10 @@
           </div>
 
           <div class="header-right">
+            <button type="button" class="btn btn-sm" id="btnForceRefreshLine" title="Force Refresh: Tarik paksa data terbaru langsung dari Google Sheets (abaikan cache sesi)">
+              ${C.ICONS.refresh}
+              <span>Force Refresh</span>
+            </button>
             ${IS_LEADER
               ? `<span class="badge-viewonly" title="Akses Leader hanya lihat">View Only</span>`
               : `<button type="button" class="btn btn-sm" id="btnOpenMpMgmt">${C.ICONS.users}<span>Manajemen MP</span></button>`
@@ -837,6 +841,7 @@
                   const de = document.getElementById('dossierEndDate');
                   if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
                   if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInFb)}`;
+                  notifyParent({ type: 'monthChanged', module: 'abs', year: currentYear, month: currentMonth });
                 }
                 notifyParent({
                   type: 'attendanceUpdated',
@@ -942,6 +947,7 @@
         currentMonth = m;
         updateMonthPickerLabel();
         document.getElementById('monthPickerPopover').classList.add('hidden');
+        notifyParent({ type: 'monthChanged', module: 'abs', year: currentYear, month: currentMonth });
         pendingGridEntrance = true;
         renderTable();
         if (activeView === 'charts') renderDashboardCharts();
@@ -2249,7 +2255,11 @@
     const btnOpenMpMgmt = document.getElementById('btnOpenMpMgmt');
     const btnOpenBulkEdit = document.getElementById('btnOpenBulkEdit');
     const btnOpenInputChoice = document.getElementById('btnOpenInputChoice');
+    const btnForceRefreshLine = document.getElementById('btnForceRefreshLine');
 
+    if (btnForceRefreshLine) {
+      btnForceRefreshLine.addEventListener('click', forceRefreshDirectFromGsheets);
+    }
     document.getElementById('btnExportCsv').addEventListener('click', exportGridCsv);
     if (!IS_LEADER) {
       if (btnOpenMpMgmt) btnOpenMpMgmt.addEventListener('click', openMpManagementModal);
@@ -2584,6 +2594,39 @@
         renderTable();
         if (activeView === 'charts') renderDashboardCharts();
         if (activeView === 'dossier') renderDossierTable();
+      } else if (msg.type === 'forceRefreshedFromCloud') {
+        monthDataCache = {};
+        if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
+          C.saveMasterPool(msg.masterPool);
+        }
+        if (Array.isArray(msg.lineRoster)) {
+          C.saveLineRoster(ACTIVE_LINE, msg.lineRoster);
+        }
+        if (msg.year && msg.month && msg.attendanceStore) {
+          C.saveMonthStore('attendance', ACTIVE_LINE, msg.year, msg.month, msg.attendanceStore);
+          if (msg.year !== currentYear || msg.month !== currentMonth) {
+            currentYear = Number(msg.year);
+            currentMonth = Number(msg.month);
+            pickerYear = currentYear;
+            updateMonthPickerLabel();
+            const daysInNew = new Date(currentYear, currentMonth, 0).getDate();
+            const ds = document.getElementById('dossierStartDate');
+            const de = document.getElementById('dossierEndDate');
+            if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
+            if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInNew)}`;
+          }
+        }
+        masterManpowerPool = C.getMasterPool();
+        lineManpowerList = C.loadLineRoster(ACTIVE_LINE);
+        populateSectionDropdowns();
+        pendingGridEntrance = true;
+        renderTable();
+        if (activeView === 'charts') renderDashboardCharts();
+        if (activeView === 'dossier') renderDossierTable();
+        const modalEl = document.getElementById('attendanceModal');
+        if (modalEl && !modalEl.classList.contains('hidden')) renderModalMpList();
+        const bulkEl = document.getElementById('bulkEditModal');
+        if (bulkEl && !bulkEl.classList.contains('hidden')) renderBulkEditTable();
       } else if (msg.type === 'refreshRoster') {
         const appliesToAbs = !msg.scope || msg.scope === 'abs' || msg.scope === 'both';
         if (msg.excludedNik && appliesToAbs) {
@@ -2603,6 +2646,48 @@
         }
       }
     });
+  }
+
+  async function forceRefreshDirectFromGsheets() {
+    const btn = document.getElementById('btnForceRefreshLine');
+    const labelEl = btn ? btn.querySelector('span') : null;
+    const prevText = labelEl ? labelEl.textContent : 'Force Refresh';
+    if (btn) {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.classList.add('is-spinning');
+      if (labelEl) labelEl.textContent = 'Menarik...';
+    }
+    try {
+      monthDataCache = {};
+      const res = await C.forceRefreshLineFromGsheets(ACTIVE_LINE, currentYear, currentMonth);
+      masterManpowerPool = C.getMasterPool();
+      lineManpowerList = C.loadLineRoster(ACTIVE_LINE);
+      if (res && res.year && res.month && (res.year !== currentYear || res.month !== currentMonth)) {
+        currentYear = res.year;
+        currentMonth = res.month;
+        pickerYear = currentYear;
+        updateMonthPickerLabel();
+      }
+      populateSectionDropdowns();
+      pendingGridEntrance = true;
+      renderTable();
+      if (activeView === 'charts') renderDashboardCharts();
+      if (activeView === 'dossier') renderDossierTable();
+      C.showToast(
+        `Force Refresh selesai (${ACTIVE_LINE} · ${C.MONTH_LABELS[(res.month || currentMonth) - 1]} ${res.year || currentYear}): ${res.absEntries} absensi dimuat langsung dari Google Sheets.`
+      );
+    } catch (err) {
+      C.showToast(
+        (err && err.message) || `Gagal Force Refresh Google Sheets untuk Line ${ACTIVE_LINE}. Periksa koneksi atau config.js.`
+      );
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('is-spinning');
+        if (labelEl) labelEl.textContent = prevText;
+      }
+    }
   }
 
   function reloadFromUnifiedStorage(silent) {
@@ -2642,6 +2727,7 @@
 
     populateSectionDropdowns();
     bindEvents();
+    notifyParent({ type: 'monthChanged', module: 'abs', year: currentYear, month: currentMonth });
     C.mountSyncBanner(ACTIVE_LINE, reloadFromUnifiedStorage);
     renderTable();
     syncFromGoogleSheetsMaster(false);

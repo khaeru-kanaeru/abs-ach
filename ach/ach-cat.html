@@ -8,10 +8,11 @@
   <link rel="stylesheet" href="../assets/css/styles.css">
 </head>
 <body class="theme-ach">
+  <script src="../config.js"></script>
   <script>
     window.APP_CONFIG = {
       line: 'CAT',
-      scriptUrl: 'https://script.google.com/macros/s/AKfycbxK0c7XqtHmevfEWCbshBWm_I_SE5wEBPCR0-Z2tpVAaRcuAWPGIpPbBbvQS9YNruWRig/exec'
+      scriptUrl: (window.MONITORING_CONFIG && window.MONITORING_CONFIG.achScriptUrl) || ''
     };
   </script>
   <script src="../assets/js/common.js"></script>

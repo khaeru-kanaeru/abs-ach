@@ -3,7 +3,7 @@
 
   const C = window.MonitoringCommon;
   const CFG = window.DISTRIBUSI_CONFIG || {
-    scriptUrl: C.DEFAULT_GSHEET_ABS_URL
+    scriptUrl: (window.MONITORING_CONFIG && (window.MONITORING_CONFIG.masterScriptUrl || window.MONITORING_CONFIG.absScriptUrl)) || C.DEFAULT_GSHEET_ABS_URL
   };
 
   const LAST_SYNC_STORAGE_KEY = 'distribusi_last_gsheet_sync_v1';

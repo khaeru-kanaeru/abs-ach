@@ -8,7 +8,7 @@
   };
 
   const ACTIVE_LINE = CFG.line;
-  const SCRIPT_URL = CFG.scriptUrl;
+  const SCRIPT_URL = (window.MONITORING_CONFIG && window.MONITORING_CONFIG.achScriptUrl) || CFG.scriptUrl || C.DEFAULT_GSHEET_ACH_URL;
   const STORE_PREFIX = 'achievements';
   const URL_PARAMS = new URLSearchParams(window.location.search);
   const APP_MODE = URL_PARAMS.get('mode') === 'leader' ? 'leader' : 'line';
@@ -275,6 +275,10 @@
           </div>
 
           <div class="header-right">
+            <button type="button" class="btn btn-sm" id="btnForceRefreshLine" title="Force Refresh: Tarik paksa data terbaru langsung dari Google Sheets (abaikan cache sesi)">
+              ${C.ICONS.refresh}
+              <span>Force Refresh</span>
+            </button>
             ${IS_LEADER
               ? `<span class="badge-viewonly" title="Akses Leader hanya lihat">View Only</span>`
               : `<button type="button" class="btn btn-sm" id="btnOpenMpMgmt">${C.ICONS.users}<span>Manajemen MP</span></button>`
@@ -1193,6 +1197,7 @@
                 const de = document.getElementById('dossierEndDate');
                 if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
                 if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInFb)}`;
+                notifyParent({ type: 'monthChanged', module: 'ach', year: currentYear, month: currentMonth });
               }
               if (discoveredY && discoveredM && achData.totalEntries > 0) {
                 notifyParent({
@@ -1313,6 +1318,7 @@
         currentMonth = m;
         updateMonthPickerLabel();
         document.getElementById('monthPickerPopover').classList.add('hidden');
+        notifyParent({ type: 'monthChanged', module: 'ach', year: currentYear, month: currentMonth });
         pendingGridEntrance = true;
         renderTable();
         if (activeView === 'charts') renderDashboardCharts();
@@ -3048,6 +3054,10 @@
     const btnOpenMpMgmt = document.getElementById('btnOpenMpMgmt');
     const btnOpenBulkEdit = document.getElementById('btnOpenBulkEdit');
     const btnOpenInputChoice = document.getElementById('btnOpenInputChoice');
+    const btnForceRefreshLine = document.getElementById('btnForceRefreshLine');
+    if (btnForceRefreshLine) {
+      btnForceRefreshLine.addEventListener('click', forceRefreshDirectFromGsheets);
+    }
     document.getElementById('btnExportCsv').addEventListener('click', exportGridCsv);
     if (!IS_LEADER) {
       if (btnOpenMpMgmt) btnOpenMpMgmt.addEventListener('click', openMpManagementModal);
@@ -3362,6 +3372,49 @@
         if (bulkModal && !bulkModal.classList.contains('hidden')) renderBulkEditTable();
         const inputModal = document.getElementById('inputModal');
         if (inputModal && !inputModal.classList.contains('hidden')) renderModalMpList();
+      } else if (msg.type === 'forceRefreshedFromCloud') {
+        monthDataCache = {};
+        syncedAttMonths.clear();
+        if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
+          C.saveMasterPool(msg.masterPool);
+        }
+        if (Array.isArray(msg.achRoster)) {
+          C.saveAchievementLineRoster(ACTIVE_LINE, msg.achRoster);
+        } else if (Array.isArray(msg.lineRoster)) {
+          C.saveLineRoster(ACTIVE_LINE, msg.lineRoster);
+        }
+        if (msg.year && msg.month) {
+          if (msg.attendanceStore) {
+            C.saveMonthStore('attendance', ACTIVE_LINE, msg.year, msg.month, msg.attendanceStore);
+            syncedAttMonths.add(getMonthKey(msg.year, msg.month));
+          }
+          if (msg.achievementStore) {
+            C.saveMonthStore(STORE_PREFIX, ACTIVE_LINE, msg.year, msg.month, msg.achievementStore);
+          }
+          if (msg.year !== currentYear || msg.month !== currentMonth) {
+            currentYear = Number(msg.year);
+            currentMonth = Number(msg.month);
+            pickerYear = currentYear;
+            updateMonthPickerLabel();
+            const daysInNew = new Date(currentYear, currentMonth, 0).getDate();
+            const ds = document.getElementById('dossierStartDate');
+            const de = document.getElementById('dossierEndDate');
+            if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
+            if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInNew)}`;
+          }
+        }
+        masterManpowerPool = C.getMasterPool();
+        lineManpowerList = C.loadAchievementLineRoster(ACTIVE_LINE);
+        populateSectionDropdowns();
+        pendingGridEntrance = true;
+        renderTable();
+        renderTargetViews();
+        if (activeView === 'charts') renderDashboardCharts();
+        if (activeView === 'dossier') renderDossierTable();
+        const bulkModal = document.getElementById('bulkEditModal');
+        if (bulkModal && !bulkModal.classList.contains('hidden')) renderBulkEditTable();
+        const inputModal = document.getElementById('inputModal');
+        if (inputModal && !inputModal.classList.contains('hidden')) renderModalMpList();
       } else if (msg.type === 'refreshRoster') {
         const appliesToAch = !msg.scope || msg.scope === 'ach' || msg.scope === 'both';
         if (msg.excludedNik && appliesToAch) {
@@ -3383,6 +3436,53 @@
         }
       }
     });
+  }
+
+  async function forceRefreshDirectFromGsheets() {
+    const btn = document.getElementById('btnForceRefreshLine');
+    const labelEl = btn ? btn.querySelector('span') : null;
+    const prevText = labelEl ? labelEl.textContent : 'Force Refresh';
+    if (btn) {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.classList.add('is-spinning');
+      if (labelEl) labelEl.textContent = 'Menarik...';
+    }
+    try {
+      monthDataCache = {};
+      syncedAttMonths.clear();
+      const res = await C.forceRefreshLineFromGsheets(ACTIVE_LINE, currentYear, currentMonth);
+      masterManpowerPool = C.getMasterPool();
+      lineManpowerList = C.loadAchievementLineRoster(ACTIVE_LINE);
+      if (res && res.year && res.month && (res.year !== currentYear || res.month !== currentMonth)) {
+        currentYear = res.year;
+        currentMonth = res.month;
+        pickerYear = currentYear;
+        updateMonthPickerLabel();
+      }
+      if (res && res.year && res.month) {
+        syncedAttMonths.add(getMonthKey(res.year, res.month));
+      }
+      populateSectionDropdowns();
+      pendingGridEntrance = true;
+      renderTable();
+      renderTargetViews();
+      if (activeView === 'charts') renderDashboardCharts();
+      if (activeView === 'dossier') renderDossierTable();
+      C.showToast(
+        `Force Refresh selesai (${ACTIVE_LINE} · ${C.MONTH_LABELS[(res.month || currentMonth) - 1]} ${res.year || currentYear}): ${res.achEntries} achievement & ${res.absEntries} absensi dari Google Sheets.`
+      );
+    } catch (err) {
+      C.showToast(
+        (err && err.message) || `Gagal Force Refresh Google Sheets untuk Line ${ACTIVE_LINE}. Periksa koneksi atau config.js.`
+      );
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('is-spinning');
+        if (labelEl) labelEl.textContent = prevText;
+      }
+    }
   }
 
   function reloadFromUnifiedStorage(silent) {
@@ -3424,6 +3524,7 @@
 
     populateSectionDropdowns();
     bindEvents();
+    notifyParent({ type: 'monthChanged', module: 'ach', year: currentYear, month: currentMonth });
     C.mountSyncBanner(ACTIVE_LINE, reloadFromUnifiedStorage);
     renderTable();
     renderTargetViews();

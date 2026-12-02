@@ -1341,8 +1341,10 @@
     'WIRE COLLECT': 'wc'
   };
 
-  const DEFAULT_GSHEET_ABS_URL = 'https://script.google.com/macros/s/AKfycbxdIgLtZN8YZyozcQrZ481IbnfiwvW1XRXKzirxBdTYbbQpCnrukdRADEU8y0K3B3or9A/exec';
-  const DEFAULT_GSHEET_ACH_URL = 'https://script.google.com/macros/s/AKfycbxK0c7XqtHmevfEWCbshBWm_I_SE5wEBPCR0-Z2tpVAaRcuAWPGIpPbBbvQS9YNruWRig/exec';
+  const MACRO_CFG = (global && global.MONITORING_CONFIG) ? global.MONITORING_CONFIG : {};
+  const DEFAULT_GSHEET_ABS_URL = MACRO_CFG.absScriptUrl || 'https://script.google.com/macros/s/AKfycbxdIgLtZN8YZyozcQrZ481IbnfiwvW1XRXKzirxBdTYbbQpCnrukdRADEU8y0K3B3or9A/exec';
+  const DEFAULT_GSHEET_ACH_URL = MACRO_CFG.achScriptUrl || 'https://script.google.com/macros/s/AKfycbxK0c7XqtHmevfEWCbshBWm_I_SE5wEBPCR0-Z2tpVAaRcuAWPGIpPbBbvQS9YNruWRig/exec';
+  const DEFAULT_GSHEET_MASTER_URL = MACRO_CFG.masterScriptUrl || DEFAULT_GSHEET_ABS_URL;
 
   const MASTER_POOL_KEY = 'master_mp_pool_global';
   const TRANSFER_LOG_KEY = 'mp_transfer_log_v1';
@@ -1375,15 +1377,19 @@
 
   /* ================= GOOGLE SHEETS PROXY-FIRST FETCH HELPERS ================= */
   function createHtmlResponseError(customMsg) {
-    const err = new Error(customMsg || 'Web App Google Apps Script mengembalikan halaman HTML. Periksa izin akses Web App ("Anyone") atau URL deployment.');
+    const err = new Error(customMsg || 'Web App Google Apps Script mengembalikan halaman HTML. Periksa izin akses Web App ("Anyone") dan URL deployment di config.js.');
     err.htmlError = true;
     return err;
   }
 
-  async function gsheetGet(target, params, fallbackUrl) {
+  async function gsheetGet(target, params, fallbackUrl, options) {
+    const mergedParams = { ...(params || {}) };
+    if (options && options.force && !mergedParams._cb) {
+      mergedParams._cb = String(Date.now());
+    }
     const qs = new URLSearchParams();
     qs.set('target', target);
-    Object.entries(params || {}).forEach(([k, v]) => {
+    Object.entries(mergedParams).forEach(([k, v]) => {
       if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
     });
 
@@ -1427,7 +1433,7 @@
     const directBase = fallbackUrl || (target === 'ach' ? DEFAULT_GSHEET_ACH_URL : DEFAULT_GSHEET_ABS_URL);
     if (!directBase) throw new Error('URL Google Sheets tidak tersedia');
     const directUrl = new URL(directBase);
-    Object.entries(params || {}).forEach(([k, v]) => {
+    Object.entries(mergedParams).forEach(([k, v]) => {
       if (v !== undefined && v !== null && v !== '') directUrl.searchParams.set(k, String(v));
     });
     const directResp = await fetch(directUrl.toString(), { method: 'GET', redirect: 'follow' });
@@ -1568,11 +1574,12 @@
     return { year: null, month: null };
   }
 
-  async function fetchMasterManpowerFromGsheets() {
+  async function fetchMasterManpowerFromGsheets(options) {
+    const fetchOpts = options && options.force ? { force: true } : undefined;
     let rawList = [];
     let firstHtmlErr = null;
     try {
-      const res = await gsheetGet('abs', { action: 'getManpower' }, DEFAULT_GSHEET_ABS_URL);
+      const res = await gsheetGet('abs', { action: 'getManpower' }, DEFAULT_GSHEET_MASTER_URL, fetchOpts);
       rawList = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
     } catch (e1) {
       if (e1 && e1.htmlError) firstHtmlErr = e1;
@@ -1581,7 +1588,7 @@
 
     if (rawList.length === 0) {
       try {
-        const res2 = await gsheetGet('ach', { action: 'getManpower' }, DEFAULT_GSHEET_ACH_URL);
+        const res2 = await gsheetGet('ach', { action: 'getManpower' }, DEFAULT_GSHEET_ACH_URL, fetchOpts);
         rawList = Array.isArray(res2) ? res2 : (Array.isArray(res2?.data) ? res2.data : []);
       } catch (e2) {
         if (firstHtmlErr) throw firstHtmlErr;
@@ -2238,6 +2245,93 @@
       totalAbsEntries,
       totalAchEntries,
       lines: lineReports
+    };
+  }
+
+  /**
+   * Force Refresh langsung dari Google Sheets untuk 1 Line (melewati cache sesi).
+   */
+  async function forceRefreshLineFromGsheets(lineName, targetYear, targetMonth) {
+    const canon = canonicalLineName(lineName) || lineName;
+    if (!canon) throw new Error('Nama line tidak valid.');
+
+    const now = new Date();
+    const cachedActive = getActiveGsheetMonth(canon);
+    const reqY = Number(targetYear) || (cachedActive && cachedActive.year) || now.getFullYear();
+    const reqM = Number(targetMonth) || (cachedActive && cachedActive.month) || (now.getMonth() + 1);
+    const forceOpts = { force: true };
+
+    // Tarik Master Manpower + Absensi + Achievements langsung dengan cache-buster (_cb)
+    const masterPromise = fetchMasterManpowerFromGsheets(forceOpts).catch(err => {
+      if (err && err.htmlError) throw err;
+      return getMasterPool();
+    });
+
+    const absPromise = gsheetGet('abs', { action: 'getAttendance', year: reqY, month: reqM, line: canon }, DEFAULT_GSHEET_ABS_URL, forceOpts);
+    const achPromise = gsheetGet('ach', { action: 'getAchievements', year: reqY, month: reqM, line: canon }, DEFAULT_GSHEET_ACH_URL, forceOpts);
+
+    const [master, absRes, achRes] = await Promise.all([masterPromise, absPromise, achPromise]);
+
+    let absParsed = parseAttendanceResponse(absRes, reqY, reqM);
+    let achParsed = parseAchievementResponse(achRes, reqY, reqM);
+    let finalY = reqY;
+    let finalM = reqM;
+    let finalAbsRes = absRes;
+    let finalAchRes = achRes;
+
+    // Jika bulan diminta kosong dan belum ada target spesifik yang terkunci, cek bulan aktif GSheets
+    if (absParsed.totalEntries === 0 && achParsed.totalEntries === 0 && (!targetYear || !targetMonth)) {
+      const [absFbRes, achFbRes] = await Promise.all([
+        gsheetGet('abs', { action: 'getAttendance', line: canon }, DEFAULT_GSHEET_ABS_URL, forceOpts).catch(() => null),
+        gsheetGet('ach', { action: 'getAchievements', line: canon }, DEFAULT_GSHEET_ACH_URL, forceOpts).catch(() => null)
+      ]);
+      const absFb = parseAttendanceResponse(absFbRes);
+      const achFb = parseAchievementResponse(achFbRes);
+      if ((absFb.totalEntries > 0 || achFb.totalEntries > 0) && (absFb.year || achFb.year) && (absFb.month || achFb.month)) {
+        finalY = absFb.year || achFb.year;
+        finalM = absFb.month || achFb.month;
+        absParsed = absFb;
+        achParsed = achFb;
+        finalAbsRes = absFbRes;
+        finalAchRes = achFbRes;
+      }
+    }
+
+    // Hapus cache bulan yang lama di session lalu simpan ulang hasil otoritatif dari Google Sheets
+    safeRemoveItem(monthKey('attendance', canon, finalY, finalM));
+    safeRemoveItem(monthKey('achievements', canon, finalY, finalM));
+
+    const validAbs = Boolean(finalAbsRes && (finalAbsRes.status === 'success' || finalAbsRes.data || finalAbsRes.attendance || absParsed.totalEntries > 0));
+    const validAch = Boolean(finalAchRes && (finalAchRes.success || finalAchRes.achievements || finalAchRes.data || achParsed.totalEntries > 0));
+
+    const nextAttStore = validAbs
+      ? replaceAttendanceStoreFromGsheets(canon, finalY, finalM, absParsed.parsed)
+      : loadMonthStore('attendance', canon, finalY, finalM, () => ({}));
+    const nextAchStore = validAch
+      ? replaceAchievementStoreFromGsheets(canon, finalY, finalM, achParsed.parsed)
+      : loadMonthStore('achievements', canon, finalY, finalM, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
+
+    if (absParsed.totalEntries > 0 || achParsed.totalEntries > 0) {
+      setActiveGsheetMonth(canon, finalY, finalM);
+    }
+
+    const masterList = Array.isArray(master) ? master : getMasterPool();
+    const lineRoster = reconcileLineRosterWithMaster(canon, masterList, absParsed.activeNiks, { directOnly: false });
+    const achRoster = reconcileLineRosterWithMaster(canon, masterList, achParsed.activeNiks, { directOnly: true });
+
+    return {
+      ok: true,
+      line: canon,
+      year: finalY,
+      month: finalM,
+      masterCount: masterList.length,
+      masterPool: masterList,
+      absEntries: absParsed.totalEntries,
+      achEntries: achParsed.totalEntries,
+      lineRoster,
+      achRoster,
+      attendanceStore: nextAttStore,
+      achievementStore: nextAchStore
     };
   }
 
@@ -3647,6 +3741,8 @@
     LINE_CODE_MAP,
     DEFAULT_GSHEET_ABS_URL,
     DEFAULT_GSHEET_ACH_URL,
+    DEFAULT_GSHEET_MASTER_URL,
+    MONITORING_CONFIG: (global && global.MONITORING_CONFIG) || null,
     ICONS,
     escapeHtml,
     pad2,
@@ -3695,6 +3791,7 @@
     reconcileLineRosterWithMaster,
     reconcileAllLineRostersFromMaster,
     syncAllLinesFromGsheets,
+    forceRefreshLineFromGsheets,
     loadTransferLog,
     recordTransfer,
     getMpTransfers,

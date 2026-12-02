@@ -8,10 +8,11 @@
   <link rel="stylesheet" href="../assets/css/styles.css">
 </head>
 <body class="theme-abs">
+  <script src="../config.js"></script>
   <script>
     window.APP_CONFIG = {
       line: 'JOINTING',
-      scriptUrl: 'https://script.google.com/macros/s/AKfycbxdIgLtZN8YZyozcQrZ481IbnfiwvW1XRXKzirxBdTYbbQpCnrukdRADEU8y0K3B3or9A/exec'
+      scriptUrl: (window.MONITORING_CONFIG && window.MONITORING_CONFIG.absScriptUrl) || ''
     };
   </script>
   <script src="../assets/js/common.js"></script>

@@ -12,6 +12,7 @@
   const IS_LEADER = params.get('mode') === 'leader';
   let activeModule = params.get('module') === 'ach' ? 'ach' : 'abs';
   const viewByModule = { abs: 'grid', ach: 'grid' };
+  const viewedMonthByModule = { abs: null, ach: null };
   const firstVisitByMod = { abs: activeModule !== 'abs', ach: activeModule !== 'ach' };
 
   function updateHeaderUi() {
@@ -101,6 +102,10 @@
         </div>
 
         <div class="header-right">
+          <button type="button" class="btn btn-sm" id="btnForceRefreshLine" title="Force Refresh: Tarik paksa data terbaru langsung dari Google Sheets (abaikan cache sesi)">
+            ${C.ICONS.refresh}
+            <span>Force Refresh</span>
+          </button>
           <button type="button" class="btn btn-sm" id="btnOpenLineResume" title="Resume Harian, Mingguan &amp; Bulanan + Export PDF/Excel">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
             <span>Resume</span>
@@ -141,6 +146,55 @@
       btnResume.addEventListener('click', () => {
         if (window.ResumeReportModule && typeof window.ResumeReportModule.openModal === 'function') {
           window.ResumeReportModule.openModal({ line: canonLine });
+        }
+      });
+    }
+
+    const btnForceRefresh = document.getElementById('btnForceRefreshLine');
+    if (btnForceRefresh) {
+      btnForceRefresh.addEventListener('click', async () => {
+        if (btnForceRefresh.disabled) return;
+        const labelEl = btnForceRefresh.querySelector('span');
+        const prevText = labelEl ? labelEl.textContent : 'Force Refresh';
+        btnForceRefresh.disabled = true;
+        btnForceRefresh.classList.add('is-spinning');
+        if (labelEl) labelEl.textContent = 'Menarik...';
+
+        try {
+          const curMonthInfo = viewedMonthByModule[activeModule] || viewedMonthByModule.abs || viewedMonthByModule.ach;
+          const res = await C.forceRefreshLineFromGsheets(
+            canonLine,
+            curMonthInfo && curMonthInfo.year ? curMonthInfo.year : undefined,
+            curMonthInfo && curMonthInfo.month ? curMonthInfo.month : undefined
+          );
+          if (res && res.year && res.month) {
+            viewedMonthByModule.abs = { year: res.year, month: res.month };
+            viewedMonthByModule.ach = { year: res.year, month: res.month };
+          }
+          const payload = {
+            type: 'forceRefreshedFromCloud',
+            line: canonLine,
+            year: res.year,
+            month: res.month,
+            masterPool: res.masterPool || null,
+            lineRoster: res.lineRoster || null,
+            achRoster: res.achRoster || null,
+            attendanceStore: res.attendanceStore || null,
+            achievementStore: res.achievementStore || null
+          };
+          postToFrame('abs', payload);
+          postToFrame('ach', payload);
+          C.showToast(
+            `Force Refresh selesai (${canonLine} · ${C.MONTH_LABELS[(res.month || 1) - 1]} ${res.year}): ${res.absEntries} absensi & ${res.achEntries} achievement dari Google Sheets.`
+          );
+        } catch (err) {
+          C.showToast(
+            (err && err.message) || `Gagal Force Refresh Google Sheets untuk Line ${canonLine}. Periksa koneksi atau config.js.`
+          );
+        } finally {
+          btnForceRefresh.disabled = false;
+          btnForceRefresh.classList.remove('is-spinning');
+          if (labelEl) labelEl.textContent = prevText;
         }
       });
     }
@@ -261,6 +315,9 @@
       } else if (msg.type === 'viewSynced' && msg.module && msg.view) {
         viewByModule[msg.module] = msg.view;
         if (msg.module === activeModule) updateHeaderUi();
+      } else if (msg.type === 'monthChanged' && msg.year && msg.month) {
+        const mod = msg.module === 'ach' ? 'ach' : 'abs';
+        viewedMonthByModule[mod] = { year: Number(msg.year), month: Number(msg.month) };
       }
     });
   }

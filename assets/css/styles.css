@@ -3404,3 +3404,12 @@ body.theme-adm {
   }
 }
 
+@keyframes btnSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.is-spinning svg {
+  animation: btnSpin 0.8s linear infinite;
+}
