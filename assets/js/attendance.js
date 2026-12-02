@@ -77,7 +77,7 @@
   }
 
   function notifyParent(payload) {
-    if (window.parent && window.parent !== window) {
+    if (C && typeof C.isSameOriginParent === 'function' ? C.isSameOriginParent() : (window.parent && window.parent !== window)) {
       try {
         const targetOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
         window.parent.postMessage(payload, targetOrigin);
@@ -2660,7 +2660,7 @@
     }
     try {
       monthDataCache = {};
-      const res = await C.forceRefreshLineFromGsheets(ACTIVE_LINE, currentYear, currentMonth);
+      const res = await C.forceRefreshLineFromGsheets(ACTIVE_LINE, currentYear, currentMonth, { module: 'abs' });
       masterManpowerPool = C.getMasterPool();
       lineManpowerList = C.loadLineRoster(ACTIVE_LINE);
       if (res && res.year && res.month && (res.year !== currentYear || res.month !== currentMonth)) {

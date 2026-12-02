@@ -70,7 +70,7 @@
   }
 
   function notifyParent(payload) {
-    if (window.parent && window.parent !== window) {
+    if (C && typeof C.isSameOriginParent === 'function' ? C.isSameOriginParent() : (window.parent && window.parent !== window)) {
       try {
         const targetOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
         window.parent.postMessage(payload, targetOrigin);
@@ -144,6 +144,34 @@
     try {
       C.safeSetItem(`target_proses_${ACTIVE_LINE}`, JSON.stringify(targetConfig));
     } catch (e) { /* ignore */ }
+  }
+
+  function applyCloudTargetConfig(nextCfg, skipParentNotify) {
+    if (!nextCfg || typeof nextCfg !== 'object') return;
+    targetConfig = {
+      main: (nextCfg.main && typeof nextCfg.main === 'object') ? nextCfg.main : {},
+      matrix: (nextCfg.matrix && typeof nextCfg.matrix === 'object') ? nextCfg.matrix : {}
+    };
+    saveTargetConfig();
+    if (!skipParentNotify) {
+      notifyParent({ type: 'targetConfigUpdated', sourceModule: 'ach', line: ACTIVE_LINE, targetConfig, fromCloud: true });
+    }
+    if (document.getElementById('targetMainReadonlyBody')) {
+      renderTargetViews();
+      renderTable();
+      if (activeView === 'charts') renderDashboardCharts();
+      if (activeView === 'dossier') renderDossierTable();
+    }
+  }
+
+  async function syncTargetConfigToCloud(actionLabel) {
+    if (!C || typeof C.saveLineTargetConfig !== 'function') {
+      saveTargetConfig();
+      return { ok: true, localOnly: true };
+    }
+    return C.saveLineTargetConfig(ACTIVE_LINE, targetConfig, {
+      updatedBy: actionLabel || `Achievement (${ACTIVE_LINE})`
+    });
   }
 
   function getAllSections() {
@@ -1783,7 +1811,14 @@
     C.bindExcelNavigation(wrap);
   }
 
-  function saveEditTargetMain() {
+  async function saveEditTargetMain() {
+    const saveBtn = document.getElementById('btnSaveTargetMain');
+    const prevLabel = saveBtn ? saveBtn.textContent : '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Menyimpan...';
+    }
+
     document.querySelectorAll('#editTargetTableWrap .tgt-out-inp').forEach(inp => {
       const sec = inp.dataset.sec;
       const wosInp = document.querySelector(`#editTargetTableWrap .tgt-wos-inp[data-sec="${CSS.escape(sec)}"]`);
@@ -1796,8 +1831,26 @@
     notifyParent({ type: 'targetConfigUpdated', sourceModule: 'ach', line: ACTIVE_LINE, targetConfig });
     renderTargetViews();
     renderTable();
-    document.getElementById('editTargetModal').classList.add('hidden');
-    C.showToast('Target utama per section berhasil disimpan.');
+    if (activeView === 'charts') renderDashboardCharts();
+    if (activeView === 'dossier') renderDossierTable();
+
+    try {
+      const res = await syncTargetConfigToCloud(`Target Utama (${ACTIVE_LINE})`);
+      document.getElementById('editTargetModal').classList.add('hidden');
+      if (res && res.localOnly) {
+        C.showToast('Target utama per section berhasil disimpan di sesi lokal.');
+      } else {
+        C.showToast(`Target utama Line ${ACTIVE_LINE} disimpan ke server & aktif di semua perangkat.`);
+      }
+    } catch (err) {
+      document.getElementById('editTargetModal').classList.add('hidden');
+      C.showToast(`Target tersimpan lokal, tetapi gagal sinkron ke server: ${(err && err.message) || 'periksa koneksi'}`);
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = prevLabel || 'Simpan Target Utama';
+      }
+    }
   }
 
   function openEditMatrixModal() {
@@ -1839,7 +1892,14 @@
     document.getElementById('editMatrixModal').classList.remove('hidden');
   }
 
-  function saveEditTargetMatrix() {
+  async function saveEditTargetMatrix() {
+    const saveBtn = document.getElementById('btnSaveTargetMatrix');
+    const prevLabel = saveBtn ? saveBtn.textContent : '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Menyimpan...';
+    }
+
     document.querySelectorAll('#editMatrixTableWrap .mtx-inp').forEach(inp => {
       const sec = inp.dataset.sec;
       const bucket = inp.dataset.bucket;
@@ -1850,8 +1910,26 @@
     notifyParent({ type: 'targetConfigUpdated', sourceModule: 'ach', line: ACTIVE_LINE, targetConfig });
     renderTargetViews();
     renderTable();
-    document.getElementById('editMatrixModal').classList.add('hidden');
-    C.showToast('Matrix % masa kerja berhasil disimpan.');
+    if (activeView === 'charts') renderDashboardCharts();
+    if (activeView === 'dossier') renderDossierTable();
+
+    try {
+      const res = await syncTargetConfigToCloud(`Matrix Target (${ACTIVE_LINE})`);
+      document.getElementById('editMatrixModal').classList.add('hidden');
+      if (res && res.localOnly) {
+        C.showToast('Matrix % masa kerja berhasil disimpan di sesi lokal.');
+      } else {
+        C.showToast(`Matrix % masa kerja Line ${ACTIVE_LINE} disimpan ke server & aktif di semua perangkat.`);
+      }
+    } catch (err) {
+      document.getElementById('editMatrixModal').classList.add('hidden');
+      C.showToast(`Matrix tersimpan lokal, tetapi gagal sinkron ke server: ${(err && err.message) || 'periksa koneksi'}`);
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = prevLabel || 'Simpan Matrix';
+      }
+    }
   }
 
   /* ================= MODE CHOICE & CC SELECTION ================= */
@@ -3372,9 +3450,16 @@
         if (bulkModal && !bulkModal.classList.contains('hidden')) renderBulkEditTable();
         const inputModal = document.getElementById('inputModal');
         if (inputModal && !inputModal.classList.contains('hidden')) renderModalMpList();
+      } else if (msg.type === 'targetConfigUpdated' && msg.targetConfig) {
+        applyCloudTargetConfig(msg.targetConfig, true);
       } else if (msg.type === 'forceRefreshedFromCloud') {
         monthDataCache = {};
         syncedAttMonths.clear();
+        if (msg.targetConfig) {
+          applyCloudTargetConfig(msg.targetConfig, true);
+        } else {
+          loadTargetConfig();
+        }
         if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
           C.saveMasterPool(msg.masterPool);
         }
@@ -3451,7 +3536,12 @@
     try {
       monthDataCache = {};
       syncedAttMonths.clear();
-      const res = await C.forceRefreshLineFromGsheets(ACTIVE_LINE, currentYear, currentMonth);
+      const res = await C.forceRefreshLineFromGsheets(ACTIVE_LINE, currentYear, currentMonth, { module: 'ach' });
+      if (res && res.targetConfig) {
+        applyCloudTargetConfig(res.targetConfig, false);
+      } else {
+        loadTargetConfig();
+      }
       masterManpowerPool = C.getMasterPool();
       lineManpowerList = C.loadAchievementLineRoster(ACTIVE_LINE);
       if (res && res.year && res.month && (res.year !== currentYear || res.month !== currentMonth)) {
@@ -3528,6 +3618,13 @@
     C.mountSyncBanner(ACTIVE_LINE, reloadFromUnifiedStorage);
     renderTable();
     renderTargetViews();
+    if (typeof C.subscribeLineTargetCloud === 'function') {
+      C.subscribeLineTargetCloud(ACTIVE_LINE, (res) => {
+        if (res && res.targetConfig) {
+          applyCloudTargetConfig(res.targetConfig, false);
+        }
+      });
+    }
     syncFromGoogleSheetsMaster(false);
   }
 

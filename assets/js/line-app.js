@@ -12,7 +12,14 @@
   const IS_LEADER = params.get('mode') === 'leader';
   let activeModule = params.get('module') === 'ach' ? 'ach' : 'abs';
   const viewByModule = { abs: 'grid', ach: 'grid' };
-  const viewedMonthByModule = { abs: null, ach: null };
+  const initialActiveMonth = C.getActiveGsheetMonth(canonLine) || {
+    year: new Date().getFullYear(),
+    month: new Date().getMonth() + 1
+  };
+  const viewedMonthByModule = {
+    abs: { year: initialActiveMonth.year, month: initialActiveMonth.month },
+    ach: { year: initialActiveMonth.year, month: initialActiveMonth.month }
+  };
   const firstVisitByMod = { abs: activeModule !== 'abs', ach: activeModule !== 'ach' };
 
   function updateHeaderUi() {
@@ -162,10 +169,14 @@
 
         try {
           const curMonthInfo = viewedMonthByModule[activeModule] || viewedMonthByModule.abs || viewedMonthByModule.ach;
+          const nowDt = new Date();
+          const targetY = (curMonthInfo && curMonthInfo.year) ? curMonthInfo.year : nowDt.getFullYear();
+          const targetM = (curMonthInfo && curMonthInfo.month) ? curMonthInfo.month : (nowDt.getMonth() + 1);
           const res = await C.forceRefreshLineFromGsheets(
             canonLine,
-            curMonthInfo && curMonthInfo.year ? curMonthInfo.year : undefined,
-            curMonthInfo && curMonthInfo.month ? curMonthInfo.month : undefined
+            targetY,
+            targetM,
+            { module: 'both' }
           );
           if (res && res.year && res.month) {
             viewedMonthByModule.abs = { year: res.year, month: res.month };
@@ -180,7 +191,8 @@
             lineRoster: res.lineRoster || null,
             achRoster: res.achRoster || null,
             attendanceStore: res.attendanceStore || null,
-            achievementStore: res.achievementStore || null
+            achievementStore: res.achievementStore || null,
+            targetConfig: res.targetConfig || null
           };
           postToFrame('abs', payload);
           postToFrame('ach', payload);
@@ -231,6 +243,21 @@
       postToFrame('abs', rosterPayload);
       postToFrame('ach', rosterPayload);
     }, { mode: 'line', line: canonLine });
+
+    if (typeof C.subscribeLineTargetCloud === 'function') {
+      C.subscribeLineTargetCloud(canonLine, (res) => {
+        if (res && res.targetConfig) {
+          C.safeSetItem(`target_proses_${canonLine}`, JSON.stringify(res.targetConfig));
+          postToFrame('ach', {
+            type: 'targetConfigUpdated',
+            sourceModule: 'cloud',
+            line: canonLine,
+            targetConfig: res.targetConfig,
+            fromCloud: true
+          });
+        }
+      });
+    }
 
     window.addEventListener('message', (e) => {
       if (e.origin && window.location.origin && window.location.origin !== 'null' && e.origin !== window.location.origin) {

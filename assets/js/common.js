@@ -53,6 +53,14 @@
     }
   }
 
+  function isSameOriginParent() {
+    try {
+      return Boolean(window.parent && window.parent !== window && typeof window.parent.location.href === 'string');
+    } catch (_e) {
+      return false;
+    }
+  }
+
   /* ================= SESSION + SAME-DAY STORAGE (LOGIN-LIKE CACHE) ================= */
   const _memStorage = new Map();
   let _sessionStorageRef = null;
@@ -2249,89 +2257,105 @@
   }
 
   /**
-   * Force Refresh langsung dari Google Sheets untuk 1 Line (melewati cache sesi).
+   * Force Refresh cepat langsung dari Google Sheets untuk 1 Line pada bulan yang sedang difilter saja,
+   * lalu menimpa (overwrite) cache di session login.
    */
-  async function forceRefreshLineFromGsheets(lineName, targetYear, targetMonth) {
+  async function forceRefreshLineFromGsheets(lineName, targetYear, targetMonth, options) {
     const canon = canonicalLineName(lineName) || lineName;
     if (!canon) throw new Error('Nama line tidak valid.');
 
+    const opts = options || {};
+    const scope = (opts.module === 'abs' || opts.module === 'ach') ? opts.module : 'both';
     const now = new Date();
     const cachedActive = getActiveGsheetMonth(canon);
     const reqY = Number(targetYear) || (cachedActive && cachedActive.year) || now.getFullYear();
     const reqM = Number(targetMonth) || (cachedActive && cachedActive.month) || (now.getMonth() + 1);
     const forceOpts = { force: true };
 
-    // Tarik Master Manpower + Absensi + Achievements langsung dengan cache-buster (_cb)
-    const masterPromise = fetchMasterManpowerFromGsheets(forceOpts).catch(err => {
-      if (err && err.htmlError) throw err;
-      return getMasterPool();
-    });
+    const existingMaster = getMasterPool();
+    const needMaster = Boolean(opts.includeMaster) || !Array.isArray(existingMaster) || existingMaster.length === 0;
 
-    const absPromise = gsheetGet('abs', { action: 'getAttendance', year: reqY, month: reqM, line: canon }, DEFAULT_GSHEET_ABS_URL, forceOpts);
-    const achPromise = gsheetGet('ach', { action: 'getAchievements', year: reqY, month: reqM, line: canon }, DEFAULT_GSHEET_ACH_URL, forceOpts);
+    const tasks = [];
+    const masterIdx = needMaster ? tasks.push(
+      fetchMasterManpowerFromGsheets(forceOpts).catch(err => {
+        if (err && err.htmlError) throw err;
+        return existingMaster;
+      })
+    ) - 1 : -1;
 
-    const [master, absRes, achRes] = await Promise.all([masterPromise, absPromise, achPromise]);
+    const needAbs = scope === 'both' || scope === 'abs' || scope === 'ach';
+    const needAch = scope === 'both' || scope === 'ach';
 
-    let absParsed = parseAttendanceResponse(absRes, reqY, reqM);
-    let achParsed = parseAchievementResponse(achRes, reqY, reqM);
-    let finalY = reqY;
-    let finalM = reqM;
-    let finalAbsRes = absRes;
-    let finalAchRes = achRes;
+    const absIdx = needAbs ? tasks.push(
+      gsheetGet('abs', { action: 'getAttendance', year: reqY, month: reqM, line: canon }, DEFAULT_GSHEET_ABS_URL, forceOpts)
+    ) - 1 : -1;
 
-    // Jika bulan diminta kosong dan belum ada target spesifik yang terkunci, cek bulan aktif GSheets
-    if (absParsed.totalEntries === 0 && achParsed.totalEntries === 0 && (!targetYear || !targetMonth)) {
-      const [absFbRes, achFbRes] = await Promise.all([
-        gsheetGet('abs', { action: 'getAttendance', line: canon }, DEFAULT_GSHEET_ABS_URL, forceOpts).catch(() => null),
-        gsheetGet('ach', { action: 'getAchievements', line: canon }, DEFAULT_GSHEET_ACH_URL, forceOpts).catch(() => null)
-      ]);
-      const absFb = parseAttendanceResponse(absFbRes);
-      const achFb = parseAchievementResponse(achFbRes);
-      if ((absFb.totalEntries > 0 || achFb.totalEntries > 0) && (absFb.year || achFb.year) && (absFb.month || achFb.month)) {
-        finalY = absFb.year || achFb.year;
-        finalM = absFb.month || achFb.month;
-        absParsed = absFb;
-        achParsed = achFb;
-        finalAbsRes = absFbRes;
-        finalAchRes = achFbRes;
-      }
+    const achIdx = needAch ? tasks.push(
+      gsheetGet('ach', { action: 'getAchievements', year: reqY, month: reqM, line: canon }, DEFAULT_GSHEET_ACH_URL, forceOpts)
+    ) - 1 : -1;
+
+    const targetTask = (global.FirebaseTargetSync && typeof global.FirebaseTargetSync.fetchLineTarget === 'function')
+      ? global.FirebaseTargetSync.fetchLineTarget(canon, { forceServer: true }).catch(() => null)
+      : Promise.resolve(null);
+
+    const [results, cloudTarget] = await Promise.all([
+      Promise.all(tasks),
+      targetTask
+    ]);
+    const masterList = masterIdx >= 0 && Array.isArray(results[masterIdx]) ? results[masterIdx] : existingMaster;
+    const absRes = absIdx >= 0 ? results[absIdx] : null;
+    const achRes = achIdx >= 0 ? results[achIdx] : null;
+
+    if (cloudTarget && cloudTarget.exists) {
+      const normalizedTarget = {
+        main: cloudTarget.main || {},
+        matrix: cloudTarget.matrix || {}
+      };
+      safeSetItem(`target_proses_${canon}`, JSON.stringify(normalizedTarget));
     }
 
-    // Hapus cache bulan yang lama di session lalu simpan ulang hasil otoritatif dari Google Sheets
-    safeRemoveItem(monthKey('attendance', canon, finalY, finalM));
-    safeRemoveItem(monthKey('achievements', canon, finalY, finalM));
+    const absParsed = absRes ? parseAttendanceResponse(absRes, reqY, reqM) : { parsed: {}, activeNiks: [], totalEntries: 0 };
+    const achParsed = achRes ? parseAchievementResponse(achRes, reqY, reqM) : { parsed: { OUTPUT: {}, WOS: {}, DOWNTIME: {} }, activeNiks: [], totalEntries: 0 };
 
-    const validAbs = Boolean(finalAbsRes && (finalAbsRes.status === 'success' || finalAbsRes.data || finalAbsRes.attendance || absParsed.totalEntries > 0));
-    const validAch = Boolean(finalAchRes && (finalAchRes.success || finalAchRes.achievements || finalAchRes.data || achParsed.totalEntries > 0));
+    const validAbs = Boolean(absRes && (absRes.status === 'success' || absRes.data || absRes.attendance || absParsed.totalEntries > 0));
+    const validAch = Boolean(achRes && (achRes.success || achRes.achievements || achRes.data || achParsed.totalEntries > 0));
 
-    const nextAttStore = validAbs
-      ? replaceAttendanceStoreFromGsheets(canon, finalY, finalM, absParsed.parsed)
-      : loadMonthStore('attendance', canon, finalY, finalM, () => ({}));
-    const nextAchStore = validAch
-      ? replaceAchievementStoreFromGsheets(canon, finalY, finalM, achParsed.parsed)
-      : loadMonthStore('achievements', canon, finalY, finalM, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
-
-    if (absParsed.totalEntries > 0 || achParsed.totalEntries > 0) {
-      setActiveGsheetMonth(canon, finalY, finalM);
+    let nextAttStore = loadMonthStore('attendance', canon, reqY, reqM, () => ({}));
+    if (needAbs && validAbs) {
+      safeRemoveItem(monthKey('attendance', canon, reqY, reqM));
+      nextAttStore = replaceAttendanceStoreFromGsheets(canon, reqY, reqM, absParsed.parsed);
     }
 
-    const masterList = Array.isArray(master) ? master : getMasterPool();
-    const lineRoster = reconcileLineRosterWithMaster(canon, masterList, absParsed.activeNiks, { directOnly: false });
-    const achRoster = reconcileLineRosterWithMaster(canon, masterList, achParsed.activeNiks, { directOnly: true });
+    let nextAchStore = loadMonthStore('achievements', canon, reqY, reqM, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
+    if (needAch && validAch) {
+      safeRemoveItem(monthKey('achievements', canon, reqY, reqM));
+      nextAchStore = replaceAchievementStoreFromGsheets(canon, reqY, reqM, achParsed.parsed);
+    }
+
+    setActiveGsheetMonth(canon, reqY, reqM);
+
+    const safeMaster = Array.isArray(masterList) ? masterList : [];
+    const lineRoster = safeMaster.length > 0
+      ? reconcileLineRosterWithMaster(canon, safeMaster, absParsed.activeNiks, { directOnly: false })
+      : loadLineRoster(canon);
+    const achRoster = safeMaster.length > 0
+      ? reconcileLineRosterWithMaster(canon, safeMaster, achParsed.activeNiks, { directOnly: true })
+      : loadAchievementLineRoster(canon);
 
     return {
       ok: true,
       line: canon,
-      year: finalY,
-      month: finalM,
-      masterCount: masterList.length,
-      masterPool: masterList,
+      year: reqY,
+      month: reqM,
+      masterCount: safeMaster.length,
+      masterPool: safeMaster,
       absEntries: absParsed.totalEntries,
       achEntries: achParsed.totalEntries,
       lineRoster,
       achRoster,
       attendanceStore: nextAttStore,
-      achievementStore: nextAchStore
+      achievementStore: nextAchStore,
+      targetConfig: (cloudTarget && cloudTarget.exists) ? { main: cloudTarget.main || {}, matrix: cloudTarget.matrix || {} } : null
     };
   }
 
@@ -2817,9 +2841,9 @@
       try { ch.postMessage({ ...eventObj, masterPool: masterSnapshot }); } catch (e) { /* ignore */ }
     }
 
-    // Also notify same-origin parent shell if running inside an iframe
+    // Also notify same-origin parent shell if running inside an iframe (never post internal payload to cross-origin parent)
     try {
-      if (window.parent && window.parent !== window) {
+      if (isSameOriginParent()) {
         const targetOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
         window.parent.postMessage({ type: 'mpSyncSignal', event: eventObj, masterPool: masterSnapshot }, targetOrigin);
       }
@@ -3214,7 +3238,7 @@
     };
   }
 
-  /* ================= TARGET CONFIG HELPER (SHARED FOR DOSSIER TERPADU) ================= */
+  /* ================= TARGET CONFIG HELPER (SHARED + CLOUD FIRESTORE SYNC) ================= */
   function loadLineTargetConfig(line) {
     const canon = canonicalLineName(line) || line;
     const keys = [`target_proses_${canon}`, `target_proses_cfg_${canon}`];
@@ -3230,6 +3254,103 @@
       } catch (e) { /* ignore */ }
     }
     return { main: {}, matrix: {} };
+  }
+
+  async function saveLineTargetConfig(line, cfg, options) {
+    const canon = canonicalLineName(line) || line;
+    const normalized = {
+      main: (cfg && cfg.main && typeof cfg.main === 'object') ? cfg.main : {},
+      matrix: (cfg && cfg.matrix && typeof cfg.matrix === 'object') ? cfg.matrix : {}
+    };
+    safeSetItem(`target_proses_${canon}`, JSON.stringify(normalized));
+
+    const pushToCloud = !options || options.pushToCloud !== false;
+    if (!pushToCloud || !global.FirebaseTargetSync || typeof global.FirebaseTargetSync.saveLineTarget !== 'function') {
+      return { ok: true, localOnly: true, line: canon, targetConfig: normalized };
+    }
+    const res = await global.FirebaseTargetSync.saveLineTarget(canon, normalized, {
+      updatedBy: (options && options.updatedBy) || 'Monitoring Line'
+    });
+    return { ok: true, localOnly: false, line: canon, targetConfig: { main: res.main, matrix: res.matrix }, version: res.version };
+  }
+
+  async function fetchLineTargetFromCloud(line, options) {
+    const canon = canonicalLineName(line) || line;
+    if (!canon || !global.FirebaseTargetSync || typeof global.FirebaseTargetSync.fetchLineTarget !== 'function') {
+      return null;
+    }
+    const res = await global.FirebaseTargetSync.fetchLineTarget(canon, options);
+    if (res && res.exists) {
+      const normalized = { main: res.main || {}, matrix: res.matrix || {} };
+      safeSetItem(`target_proses_${canon}`, JSON.stringify(normalized));
+      return { ...res, targetConfig: normalized };
+    }
+    return res;
+  }
+
+  function subscribeLineTargetCloud(line, onUpdate) {
+    const canon = canonicalLineName(line) || line;
+    if (!canon || !global.FirebaseTargetSync || typeof global.FirebaseTargetSync.subscribeLineTarget !== 'function') {
+      return () => {};
+    }
+    let lastHash = fnv1aHash(JSON.stringify(loadLineTargetConfig(canon)));
+    return global.FirebaseTargetSync.subscribeLineTarget(canon, (res) => {
+      if (!res || !res.exists) return;
+      const normalized = { main: res.main || {}, matrix: res.matrix || {} };
+      const nextHash = fnv1aHash(JSON.stringify(normalized));
+      safeSetItem(`target_proses_${canon}`, JSON.stringify(normalized));
+      if (nextHash !== lastHash) {
+        lastHash = nextHash;
+        if (typeof onUpdate === 'function') {
+          onUpdate({ ...res, line: canon, targetConfig: normalized });
+        }
+      }
+    });
+  }
+
+  function syncAllLineTargetsFromCloud(onLineUpdate) {
+    if (!global.FirebaseTargetSync || typeof global.FirebaseTargetSync.subscribeAllLineTargets !== 'function') {
+      return () => {};
+    }
+    const lastHashByLine = new Map();
+    ALL_LINES.forEach((l) => {
+      lastHashByLine.set(l, fnv1aHash(JSON.stringify(loadLineTargetConfig(l))));
+    });
+
+    if (typeof global.FirebaseTargetSync.fetchAllLineTargets === 'function') {
+      global.FirebaseTargetSync.fetchAllLineTargets().then((map) => {
+        if (!map) return;
+        let anyChanged = false;
+        Object.keys(map).forEach((l) => {
+          const item = map[l];
+          if (!item || !item.exists) return;
+          const normalized = { main: item.main || {}, matrix: item.matrix || {} };
+          const h = fnv1aHash(JSON.stringify(normalized));
+          safeSetItem(`target_proses_${l}`, JSON.stringify(normalized));
+          if (h !== lastHashByLine.get(l)) {
+            lastHashByLine.set(l, h);
+            anyChanged = true;
+          }
+        });
+        if (anyChanged && typeof onLineUpdate === 'function') {
+          onLineUpdate({ bulkInit: true });
+        }
+      }).catch(() => {});
+    }
+
+    return global.FirebaseTargetSync.subscribeAllLineTargets((res) => {
+      if (!res || !res.exists) return;
+      const canon = canonicalLineName(res.line) || res.line;
+      const normalized = { main: res.main || {}, matrix: res.matrix || {} };
+      const nextHash = fnv1aHash(JSON.stringify(normalized));
+      safeSetItem(`target_proses_${canon}`, JSON.stringify(normalized));
+      if (nextHash !== lastHashByLine.get(canon)) {
+        lastHashByLine.set(canon, nextHash);
+        if (typeof onLineUpdate === 'function') {
+          onLineUpdate({ ...res, line: canon, targetConfig: normalized });
+        }
+      }
+    });
   }
 
   function computeEffectiveTargetForMp(line, mp, refDate) {
@@ -3727,6 +3848,7 @@
     isStaticHosting,
     hasApiBackend,
     isEmbeddedChild,
+    isSameOriginParent,
     safeGetItem,
     safeSetItem,
     safeRemoveItem,
@@ -3816,6 +3938,10 @@
     getAttendanceStatusForMp,
     evaluateAttendanceGate,
     loadLineTargetConfig,
+    saveLineTargetConfig,
+    fetchLineTargetFromCloud,
+    subscribeLineTargetCloud,
+    syncAllLineTargetsFromCloud,
     computeEffectiveTargetForMp,
     buildUnifiedMpChronology,
     monthKey,

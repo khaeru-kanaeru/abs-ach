@@ -342,6 +342,9 @@
   setTimeout(() => document.body.classList.remove('portal-anim-enter'), 720);
 
   // Auto-sync all 8 lines cleanly in background if no active GSheets month has been synced yet
+  if (window.MonitoringCommon && typeof window.MonitoringCommon.syncAllLineTargetsFromCloud === 'function') {
+    window.MonitoringCommon.syncAllLineTargetsFromCloud();
+  }
   if (window.MonitoringCommon && !window.MonitoringCommon.getActiveGsheetMonth()) {
     runPortalFullGsheetsSync(false);
   }

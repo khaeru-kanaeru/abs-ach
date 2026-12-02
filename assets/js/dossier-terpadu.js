@@ -1541,6 +1541,17 @@
     bindEvents();
     renderDirectory();
     renderDetailPanel();
+    if (typeof C.syncAllLineTargetsFromCloud === 'function') {
+      C.syncAllLineTargetsFromCloud((ev) => {
+        if (isSyncingData) return;
+        const selected = getSelectedMp();
+        if (!selected) return;
+        const selLine = C.resolveMpCanonicalLine(selected);
+        if (ev && (ev.bulkInit || !ev.line || ev.line === selLine)) {
+          renderDetailPanel();
+        }
+      });
+    }
     pullMasterFromGsheets(false);
   }
 
