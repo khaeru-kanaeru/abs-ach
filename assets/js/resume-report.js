@@ -212,6 +212,9 @@
 
   function fastResolveDayVal(monthMap, primaryNik, altNiks, day) {
     if (!monthMap) return undefined;
+    if (C && typeof C.resolveDayFast === 'function') {
+      return C.resolveDayFast(monthMap, primaryNik, altNiks || [], day);
+    }
     if (primaryNik) {
       const row = monthMap[primaryNik];
       if (row && row[day] !== undefined) return row[day];

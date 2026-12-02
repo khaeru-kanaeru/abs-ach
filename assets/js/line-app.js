@@ -221,8 +221,15 @@
       } else if (msg.type === 'targetConfigUpdated' && msg.targetConfig) {
         C.safeSetItem(`target_proses_${canonLine}`, JSON.stringify(msg.targetConfig));
       } else if (msg.type === 'rosterUpdated') {
+        const scope = msg.scope || 'both';
         if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
           C.saveMasterPool(msg.masterPool);
+        }
+        if (msg.excludedNik) {
+          C.excludeMpFromModule(canonLine, scope, msg.excludedNik);
+        }
+        if (msg.addedNik) {
+          C.unexcludeMpFromModule(canonLine, scope, msg.addedNik);
         }
         if (Array.isArray(msg.lineRoster)) {
           C.saveLineRoster(canonLine, msg.lineRoster);
@@ -231,8 +238,12 @@
           C.saveAchievementLineRoster(canonLine, msg.achRoster);
         }
         const rosterPayload = { ...msg, type: 'refreshRoster' };
-        if (msg.sourceModule !== 'abs') postToFrame('abs', rosterPayload);
-        if (msg.sourceModule !== 'ach') postToFrame('ach', rosterPayload);
+        if (msg.sourceModule !== 'abs' && (scope === 'abs' || scope === 'both')) {
+          postToFrame('abs', rosterPayload);
+        }
+        if (msg.sourceModule !== 'ach' && (scope === 'ach' || scope === 'both')) {
+          postToFrame('ach', rosterPayload);
+        }
       } else if (msg.type === 'mpSyncSignal') {
         if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
           try { C.validateAndMigrateAllLines(msg.masterPool); } catch (_err) { /* ignore */ }

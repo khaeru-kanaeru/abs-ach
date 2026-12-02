@@ -78,6 +78,15 @@
     }
   }
 
+  function findMpByNik(list, nik) {
+    if (!nik || !Array.isArray(list)) return null;
+    const exact = list.find(m => m && m.nik === nik);
+    if (exact) return exact;
+    const norm = C.normalizeNikKey(nik);
+    if (!norm) return null;
+    return list.find(m => m && C.normalizeNikKey(m.nik) === norm) || null;
+  }
+
   function saveMonthData(y, m) {
     const mk = getMonthKey(y, m);
     C.saveMonthStore(STORE_PREFIX, ACTIVE_LINE, y, m, monthDataCache[mk] || emptyMonthObj());
@@ -928,11 +937,13 @@
             </div>
           </div>
 
-          <div class="confirm-banner hidden" id="deleteConfirmBanner">
-            <span>Keluarkan <strong id="deleteTargetName"></strong> dari line ini? Data achievement tetap tersimpan.</span>
-            <div style="display:flex;gap:8px;">
+          <div class="confirm-banner hidden" id="deleteConfirmBanner" style="flex-wrap:wrap;">
+            <span>Keluarkan <strong id="deleteTargetName"></strong> dari daftar line ini? Data historis tetap tersimpan.</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               <button type="button" class="btn btn-sm" id="btnCancelDeleteMp">Batal</button>
-              <button type="button" class="btn btn-sm" style="background:#dc2626;color:#fff;border-color:#dc2626;" id="btnExecDeleteMp">Keluarkan</button>
+              <button type="button" class="btn btn-sm" style="background:#fff;color:#b91c1c;border-color:#fca5a5;" id="btnExecDeleteAbs">Absensi Saja</button>
+              <button type="button" class="btn btn-sm" style="background:#fff;color:#4338ca;border-color:#c7d2fe;" id="btnExecDeleteAch">Achievements Saja</button>
+              <button type="button" class="btn btn-sm" style="background:#dc2626;color:#fff;border-color:#dc2626;" id="btnExecDeleteBoth">Keduanya</button>
             </div>
           </div>
 
@@ -993,20 +1004,26 @@
     });
   }
 
-  function mergeParsedAchievements(y, m, parsed) {
-    if (!parsed) return;
-    const cur = getMonthData(y, m);
+  function replaceParsedAchievements(y, m, parsed) {
+    const mk = getMonthKey(y, m);
+    const prev = getMonthData(y, m);
+    const cur = { OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: (prev && prev.STATUS) || {} };
     if (IS_WIRE_COLLECT) {
-      if (parsed.OUTPUT) {
+      if (parsed && parsed.OUTPUT) {
         const shiftByNik = new Map();
-        lineManpowerList.forEach(mp => shiftByNik.set(String(mp.nik || '').toUpperCase(), mp.shift || ''));
+        lineManpowerList.forEach(mp => {
+          const u = String(mp.nik || '').toUpperCase().trim();
+          shiftByNik.set(u, mp.shift || '');
+          const su = C.normalizeNikKey(u).toUpperCase();
+          if (su) shiftByNik.set(su, mp.shift || '');
+        });
         Object.keys(parsed.OUTPUT).forEach(rawKey => {
           const upper = String(rawKey || '').toUpperCase().trim();
           let targetKey = null;
           if (upper === 'WC_SHIFT_A' || upper.includes('SHIFT A')) targetKey = 'WC_SHIFT_A';
           else if (upper === 'WC_SHIFT_B' || upper.includes('SHIFT B')) targetKey = 'WC_SHIFT_B';
           else {
-            const mpShift = (shiftByNik.get(upper) || '').toUpperCase();
+            const mpShift = (shiftByNik.get(upper) || shiftByNik.get(C.normalizeNikKey(upper).toUpperCase()) || '').toUpperCase();
             if (mpShift.includes('SHIFT A')) targetKey = 'WC_SHIFT_A';
             else if (mpShift.includes('SHIFT B')) targetKey = 'WC_SHIFT_B';
           }
@@ -1024,38 +1041,35 @@
           });
         });
       }
+      monthDataCache[mk] = cur;
       saveMonthData(y, m);
       return;
     }
     ['OUTPUT', 'WOS', 'DOWNTIME'].forEach(metric => {
-      if (!parsed[metric]) return;
-      Object.keys(parsed[metric]).forEach(nik => {
-        if (!cur[metric][nik]) cur[metric][nik] = {};
-        Object.assign(cur[metric][nik], parsed[metric][nik]);
+      if (!parsed || !parsed[metric]) return;
+      Object.keys(parsed[metric]).forEach(rawNik => {
+        const nik = String(rawNik).trim();
+        if (!nik || !parsed[metric][rawNik]) return;
+        cur[metric][nik] = { ...parsed[metric][rawNik] };
       });
     });
+    monthDataCache[mk] = cur;
     saveMonthData(y, m);
   }
 
-  function mergeParsedGatekeeperAttendance(y, m, parsed) {
-    if (!parsed || Object.keys(parsed).length === 0) return;
-    const canon = C.canonicalLineName(ACTIVE_LINE) || ACTIVE_LINE;
-    const existing = C.loadMonthStore('attendance', canon, y, m, () => ({}));
-    Object.keys(parsed).forEach(nik => {
-      if (!existing[nik]) existing[nik] = {};
-      Object.assign(existing[nik], parsed[nik]);
-    });
-    C.saveMonthStore('attendance', canon, y, m, existing);
+  function replaceParsedGatekeeperAttendance(y, m, parsed) {
+    C.replaceAttendanceStoreFromGsheets(ACTIVE_LINE, y, m, parsed || {});
   }
 
   function syncGatekeeperAttendanceMonth(y, m) {
     const mk = getMonthKey(y, m);
     return C.gsheetGet('abs', { action: 'getAttendance', year: y, month: m, line: ACTIVE_LINE }, C.DEFAULT_GSHEET_ABS_URL)
       .then(attRes => {
-        const parsed = C.parseAttendanceResponse(attRes);
+        const parsed = C.parseAttendanceResponse(attRes, y, m);
         syncedAttMonths.add(mk);
-        if (parsed.totalEntries > 0) {
-          mergeParsedGatekeeperAttendance(y, m, parsed.parsed);
+        const validPayload = Boolean(attRes && (attRes.status === 'success' || attRes.data || attRes.attendance));
+        if (parsed.totalEntries > 0 || validPayload) {
+          replaceParsedGatekeeperAttendance(y, m, parsed.parsed);
           if (y === currentYear && m === currentMonth) {
             renderTable();
             if (activeView === 'dossier') renderDossierTable();
@@ -1067,7 +1081,10 @@
         }
         return parsed;
       })
-      .catch(() => ({ parsed: {}, activeNiks: [], totalEntries: 0, year: null, month: null }));
+      .catch(err => {
+        if (err && err.htmlError) C.showToast(err.message);
+        return { parsed: {}, activeNiks: [], totalEntries: 0, year: null, month: null };
+      });
   }
 
   function syncFromGoogleSheetsMaster(showFeedback) {
@@ -1091,8 +1108,12 @@
           syncGatekeeperAttendanceMonth(currentYear, currentMonth)
         ]);
       })
-      .catch(() => {
-        if (showFeedback) C.showToast('Gagal mengambil database Google Sheets. Periksa koneksi jaringan.');
+      .catch(err => {
+        if (err && err.htmlError) {
+          C.showToast(err.message);
+        } else if (showFeedback) {
+          C.showToast('Gagal mengambil database Google Sheets. Periksa koneksi jaringan.');
+        }
         return Promise.all([
           fetchAchievementsFromGoogleSheets(currentYear, currentMonth, false, true),
           syncGatekeeperAttendanceMonth(currentYear, currentMonth)
@@ -1104,11 +1125,12 @@
   }
 
   function fetchAchievementsFromGoogleSheets(y, m, silent, autoDetectActiveMonth) {
-    return C.gsheetGet('ach', { year: y, month: m, line: ACTIVE_LINE }, SCRIPT_URL)
+    return C.gsheetGet('ach', { action: 'getAchievements', year: y, month: m, line: ACTIVE_LINE }, SCRIPT_URL)
       .then(res => {
-        const result = C.parseAchievementResponse(res);
+        const result = C.parseAchievementResponse(res, y, m);
+        const validPayload = Boolean(res && (res.success || res.achievements || res.data));
         if (result.totalEntries > 0) {
-          mergeParsedAchievements(y, m, result.parsed);
+          replaceParsedAchievements(y, m, result.parsed);
           C.setActiveGsheetMonth(ACTIVE_LINE, y, m);
           if (result.activeNiks && result.activeNiks.length > 0 && masterManpowerPool.length > 0) {
             initDefaultLineManpower(result.activeNiks);
@@ -1138,7 +1160,7 @@
             C.gsheetGet('abs', { action: 'getAttendance', line: ACTIVE_LINE }, C.DEFAULT_GSHEET_ABS_URL)
               .then(r => C.parseAttendanceResponse(r))
               .catch(() => ({ parsed: {}, activeNiks: [], totalEntries: 0, year: null, month: null })),
-            C.gsheetGet('ach', { line: ACTIVE_LINE }, SCRIPT_URL)
+            C.gsheetGet('ach', { action: 'getAchievements', line: ACTIVE_LINE }, SCRIPT_URL)
               .then(r => C.parseAchievementResponse(r))
               .catch(() => ({ parsed: { OUTPUT: {}, WOS: {}, DOWNTIME: {} }, activeNiks: [], totalEntries: 0, year: null, month: null }))
           ]).then(([absFb, achFb]) => {
@@ -1146,13 +1168,13 @@
             const targetM = absFb.month || achFb.month;
 
             if (absFb.totalEntries > 0 && absFb.year && absFb.month) {
-              mergeParsedGatekeeperAttendance(absFb.year, absFb.month, absFb.parsed);
+              replaceParsedGatekeeperAttendance(absFb.year, absFb.month, absFb.parsed);
             }
 
             const applyDiscovered = (discoveredY, discoveredM, achData) => {
               const prevLabel = `${C.MONTH_LABELS[m - 1]} ${y}`;
               if (achData.totalEntries > 0) {
-                mergeParsedAchievements(discoveredY, discoveredM, achData.parsed);
+                replaceParsedAchievements(discoveredY, discoveredM, achData.parsed);
               }
               if (discoveredY && discoveredM) {
                 C.setActiveGsheetMonth(ACTIVE_LINE, discoveredY, discoveredM);
@@ -1202,36 +1224,64 @@
               return applyDiscovered(targetY, targetM, achFb);
             }
             if (targetY && targetM && (targetY !== y || targetM !== m)) {
-              return C.gsheetGet('ach', { year: targetY, month: targetM, line: ACTIVE_LINE }, SCRIPT_URL)
-                .then(r => applyDiscovered(targetY, targetM, C.parseAchievementResponse(r)))
+              return C.gsheetGet('ach', { action: 'getAchievements', year: targetY, month: targetM, line: ACTIVE_LINE }, SCRIPT_URL)
+                .then(r => applyDiscovered(targetY, targetM, C.parseAchievementResponse(r, targetY, targetM)))
                 .catch(() => applyDiscovered(targetY, targetM, achFb));
+            }
+            if (validPayload) {
+              replaceParsedAchievements(y, m, { OUTPUT: {}, WOS: {}, DOWNTIME: {} });
+              if (!silent && y === currentYear && m === currentMonth) renderTable();
             }
             return result;
           });
+        } else if (validPayload) {
+          replaceParsedAchievements(y, m, { OUTPUT: {}, WOS: {}, DOWNTIME: {} });
+          notifyParent({
+            type: 'achievementUpdated',
+            sourceModule: 'ach',
+            line: ACTIVE_LINE,
+            year: y,
+            month: m,
+            achievementStore: getMonthData(y, m),
+            silentSync: true
+          });
+          if (!silent && y === currentYear && m === currentMonth) {
+            renderTable();
+            renderTargetViews();
+            if (activeView === 'charts') renderDashboardCharts();
+            if (activeView === 'dossier') renderDossierTable();
+          }
         }
         return result;
       })
-      .catch(() => { /* offline fallback */ });
+      .catch(err => {
+        if (err && err.htmlError) {
+          C.showToast(err.message);
+        }
+      });
   }
 
-  function postAchievementBatch(y, m, d, shiftLabel, records) {
+  function postAchievementBatch(y, m, d, _shiftLabel, records) {
     if (records.length === 0) return;
     C.gsheetPost('ach', {
-      action: 'saveBatchAchievement',
+      line: ACTIVE_LINE,
       year: y,
       month: m,
       day: d,
-      line: ACTIVE_LINE,
-      shift: shiftLabel,
-      entries: records,
-      records: records
-    }, SCRIPT_URL).catch(() => { /* saved locally */ });
+      records
+    }, SCRIPT_URL)
+      .then(res => {
+        if (res && res.ok === false && res.htmlError) {
+          C.showToast(res.error);
+        }
+      })
+      .catch(() => { /* saved in session */ });
   }
 
   function loadDemoData() {
     C.seedUnifiedDemoData(ACTIVE_LINE);
     masterManpowerPool = C.getMasterPool();
-    lineManpowerList = C.loadLineRoster(ACTIVE_LINE);
+    lineManpowerList = C.loadAchievementLineRoster(ACTIVE_LINE);
     monthDataCache = {};
     loadTargetConfig();
 
@@ -2202,10 +2252,12 @@
 
       if (out !== '' || wos !== '' || dt !== '') {
         setDayValues(nik, y, m, d, out, wos, dt, false);
+        const mp = findMpByNik(lineManpowerList, nik) || findMpByNik(masterManpowerPool, nik);
         records.push({
           nik,
-          name,
-          shift: IS_WIRE_COLLECT ? (nik === 'WC_SHIFT_A' ? 'Shift A' : 'Shift B') : shiftLabel,
+          name: (mp && mp.name) || name || '',
+          shift: IS_WIRE_COLLECT ? (nik === 'WC_SHIFT_A' ? 'Shift A' : 'Shift B') : ((mp && mp.shift) || shiftLabel || ''),
+          section: IS_WIRE_COLLECT ? 'WIRE COLLECT' : ((mp && mp.section) || '-'),
           output: out !== '' ? Number(out) : 0,
           wos: IS_WIRE_COLLECT ? 0 : (wos !== '' ? Number(wos) : 0),
           downtime: IS_WIRE_COLLECT ? 0 : (dt !== '' ? Number(dt) : 0)
@@ -2408,10 +2460,12 @@
       const dt = data.DOWNTIME[g.nik]?.[g.d];
       if (o !== undefined || w !== undefined || dt !== undefined) {
         if (!byDate[g.iso]) byDate[g.iso] = { y: g.y, m: g.m, d: g.d, records: [] };
+        const mp = findMpByNik(lineManpowerList, g.nik) || findMpByNik(masterManpowerPool, g.nik);
         byDate[g.iso].records.push({
           nik: g.nik,
-          name: g.name,
-          shift: 'BULK',
+          name: (mp && mp.name) || g.name || '',
+          shift: IS_WIRE_COLLECT ? (g.nik === 'WC_SHIFT_A' ? 'Shift A' : 'Shift B') : ((mp && mp.shift) || 'BULK'),
+          section: IS_WIRE_COLLECT ? 'WIRE COLLECT' : ((mp && mp.section) || '-'),
           output: o || 0,
           wos: w || 0,
           downtime: dt || 0
@@ -2803,10 +2857,17 @@
   function renderGdocsPoolList() {
     const q = (document.getElementById('gdocsMpSearch').value || '').toLowerCase();
     const container = document.getElementById('gdocsMpContainer');
-    const existing = new Set(lineManpowerList.map(m => m.nik));
+    const existing = new Set();
+    lineManpowerList.forEach(m => {
+      if (m && m.nik) {
+        existing.add(m.nik);
+        existing.add(C.normalizeNikKey(m.nik));
+      }
+    });
     const pool = masterManpowerPool.filter(m =>
       (m.proses || 'DIRECT').toUpperCase().trim() === 'DIRECT' &&
       !existing.has(m.nik) &&
+      !existing.has(C.normalizeNikKey(m.nik)) &&
       (!q || `${m.name} ${m.nik} ${m.line || ''}`.toLowerCase().includes(q))
     );
 
@@ -3135,31 +3196,66 @@
       document.getElementById('deleteTargetName').textContent = btn.dataset.name;
       document.getElementById('deleteConfirmBanner').classList.remove('hidden');
     });
-    document.getElementById('btnCancelDeleteMp').addEventListener('click', cancelDeleteMp);
-    document.getElementById('btnExecDeleteMp').addEventListener('click', () => {
+    function executeScopedDeleteMp(scope) {
       if (!pendingDeleteNik) return;
-      lineManpowerList = lineManpowerList.filter(m => m.nik !== pendingDeleteNik);
-      C.saveAchievementLineRoster(ACTIVE_LINE, lineManpowerList);
+      const targetNik = pendingDeleteNik;
+      const targetNorm = C.normalizeNikKey(targetNik);
+      const mpObj = findMpByNik(lineManpowerList, targetNik) || findMpByNik(masterManpowerPool, targetNik);
+      const isTarget = (m) => m && (m.nik === targetNik || (targetNorm && C.normalizeNikKey(m.nik) === targetNorm));
+
+      let updatedAbs = null;
+      let updatedAch = null;
+
+      if (scope === 'abs' || scope === 'both') {
+        const achKey = `line_mp_ach_${C.canonicalLineName(ACTIVE_LINE) || ACTIVE_LINE}`;
+        if (scope === 'abs' && !C.safeGetItem(achKey)) {
+          C.saveAchievementLineRoster(ACTIVE_LINE, lineManpowerList);
+        }
+        C.excludeMpFromModule(ACTIVE_LINE, 'abs', mpObj || targetNik);
+        const curAbs = C.loadLineRoster(ACTIVE_LINE);
+        updatedAbs = curAbs.filter(m => !isTarget(m));
+        C.saveLineRoster(ACTIVE_LINE, updatedAbs);
+      }
+
+      if (scope === 'ach' || scope === 'both') {
+        C.excludeMpFromModule(ACTIVE_LINE, 'ach', mpObj || targetNik);
+        lineManpowerList = lineManpowerList.filter(m => !isTarget(m));
+        C.saveAchievementLineRoster(ACTIVE_LINE, lineManpowerList);
+        updatedAch = lineManpowerList;
+      }
+
       notifyParent({
         type: 'rosterUpdated',
         sourceModule: 'ach',
+        scope,
+        excludedNik: targetNik,
         line: ACTIVE_LINE,
-        achRoster: lineManpowerList,
+        lineRoster: updatedAbs || undefined,
+        achRoster: updatedAch || undefined,
         masterPool: masterManpowerPool
       });
+
+      const scopeLabel = scope === 'abs' ? 'Absensi saja' : scope === 'ach' ? 'Achievements saja' : 'Absensi & Achievements';
+      C.showToast(`${(mpObj && mpObj.name) || targetNik} dikeluarkan dari ${scopeLabel}.`);
       cancelDeleteMp();
       populateSectionDropdowns();
       renderMpManagementList();
       renderTable();
       renderTargetViews();
-    });
+    }
+
+    document.getElementById('btnCancelDeleteMp').addEventListener('click', cancelDeleteMp);
+    document.getElementById('btnExecDeleteAbs').addEventListener('click', () => executeScopedDeleteMp('abs'));
+    document.getElementById('btnExecDeleteAch').addEventListener('click', () => executeScopedDeleteMp('ach'));
+    document.getElementById('btnExecDeleteBoth').addEventListener('click', () => executeScopedDeleteMp('both'));
 
     document.getElementById('gdocsMpContainer').addEventListener('click', (e) => {
       const btn = e.target.closest('.btn-add-mp');
       if (!btn) return;
       const nik = btn.dataset.nik;
-      const mp = masterManpowerPool.find(m => m.nik === nik);
+      const mp = findMpByNik(masterManpowerPool, nik);
       if (!mp) return;
+      C.unexcludeMpFromModule(ACTIVE_LINE, 'ach', mp);
       const selShift = document.getElementById(`addShift_${nik}`)?.value || mp.shift;
       lineManpowerList.push({ ...mp, shift: selShift });
       lineManpowerList.sort((a, b) => a.shift.localeCompare(b.shift) || a.name.localeCompare(b.name));
@@ -3167,6 +3263,8 @@
       notifyParent({
         type: 'rosterUpdated',
         sourceModule: 'ach',
+        scope: 'ach',
+        addedNik: mp.nik,
         line: ACTIVE_LINE,
         achRoster: lineManpowerList,
         masterPool: masterManpowerPool
@@ -3265,15 +3363,24 @@
         const inputModal = document.getElementById('inputModal');
         if (inputModal && !inputModal.classList.contains('hidden')) renderModalMpList();
       } else if (msg.type === 'refreshRoster') {
+        const appliesToAch = !msg.scope || msg.scope === 'ach' || msg.scope === 'both';
+        if (msg.excludedNik && appliesToAch) {
+          C.excludeMpFromModule(ACTIVE_LINE, 'ach', msg.excludedNik);
+        }
+        if (msg.addedNik && appliesToAch) {
+          C.unexcludeMpFromModule(ACTIVE_LINE, 'ach', msg.addedNik);
+        }
         if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
           C.saveMasterPool(msg.masterPool);
         }
-        if (Array.isArray(msg.achRoster)) {
-          C.saveAchievementLineRoster(ACTIVE_LINE, msg.achRoster);
-        } else if (Array.isArray(msg.lineRoster)) {
-          C.saveLineRoster(ACTIVE_LINE, msg.lineRoster);
+        if (appliesToAch) {
+          if (Array.isArray(msg.achRoster)) {
+            C.saveAchievementLineRoster(ACTIVE_LINE, msg.achRoster);
+          } else if (Array.isArray(msg.lineRoster)) {
+            C.saveLineRoster(ACTIVE_LINE, msg.lineRoster);
+          }
+          reloadFromUnifiedStorage(Boolean(msg.silentSync));
         }
-        reloadFromUnifiedStorage(Boolean(msg.silentSync));
       }
     });
   }

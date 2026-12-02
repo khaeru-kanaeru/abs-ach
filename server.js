@@ -114,6 +114,14 @@ app.get('/api/gsheet-proxy', async (req, res) => {
     });
 
     const text = await upstream.text();
+    const trimmed = String(text || '').trimStart();
+    if (trimmed.startsWith('<')) {
+      return res.status(502).json({
+        ok: false,
+        htmlError: true,
+        error: 'Web App Google Apps Script mengembalikan halaman HTML (periksa izin akses "Anyone" / URL deployment).'
+      });
+    }
     if (!upstream.ok) {
       return res.status(502).json({ ok: false, error: `Google Sheets mengembalikan HTTP ${upstream.status}` });
     }
@@ -156,6 +164,14 @@ app.post('/api/gsheet-proxy', async (req, res) => {
     });
 
     const text = await upstream.text();
+    const trimmed = String(text || '').trimStart();
+    if (trimmed.startsWith('<')) {
+      return res.status(502).json({
+        ok: false,
+        htmlError: true,
+        error: 'Web App Google Apps Script mengembalikan halaman HTML saat simpan (periksa izin akses Web App).'
+      });
+    }
     if (!upstream.ok) {
       return res.status(502).json({ ok: false, error: `Google Sheets POST mengembalikan HTTP ${upstream.status}` });
     }

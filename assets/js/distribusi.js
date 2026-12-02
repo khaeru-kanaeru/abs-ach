@@ -506,6 +506,12 @@
       updateGsheetMetaLabel(`Tersinkronisasi ke Google Sheets · ${nowStr} (${masterList.length} MP)`);
       return res;
     }
+    if (res && res.htmlError) {
+      setApiConnectionState('offline', 'Izin/Web App GSheets bermasalah', null);
+      updateGsheetMetaLabel(`Tersimpan lokal (${masterList.length} MP) · Error Web App HTML`);
+      C.showToast(res.error || 'Respons Google Apps Script berupa HTML. Periksa izin deploy Web App ("Who has access: Anyone").');
+      return { ok: false, htmlError: true, error: res.error };
+    }
     setApiConnectionState('offline', 'Gagal mengirim ke API GSheets', null);
     updateGsheetMetaLabel(`Tersimpan lokal (${masterList.length} MP) · GSheets offline`);
     return { ok: false, error: res?.error || 'Offline' };
@@ -567,10 +573,13 @@
         return true;
       }
       throw new Error('Data kosong dari Google Sheets');
-    } catch (_e) {
-      setApiConnectionState('offline', 'Gagal menghubungi API GSheets', null);
-      updateGsheetMetaLabel(`Mode lokal (${masterList.length} MP) · Gagal mengambil dari GSheets`);
-      if (showNotification) C.showToast('Gagal menarik dari GSheets. Menampilkan data lokal tersimpan.');
+    } catch (err) {
+      const isHtmlErr = Boolean(err && err.htmlError);
+      setApiConnectionState('offline', isHtmlErr ? 'Izin/Web App GSheets bermasalah' : 'Gagal menghubungi API GSheets', null);
+      updateGsheetMetaLabel(`Mode sesi (${masterList.length} MP) · ${isHtmlErr ? 'Error Web App HTML' : 'Gagal mengambil dari GSheets'}`);
+      if (isHtmlErr || showNotification) {
+        C.showToast(isHtmlErr && err.message ? err.message : 'Gagal menarik dari GSheets. Menampilkan data sesi tersimpan.');
+      }
       return false;
     } finally {
       if (pullBtn) pullBtn.disabled = false;
@@ -601,9 +610,10 @@
       } else {
         C.showToast('Pemindaian selesai — tidak ditemukan konflik Line/Section baru.');
       }
-    } catch (_e) {
-      setApiConnectionState('offline', 'Gagal memindai GSheets', null);
-      C.showToast('Gagal menghubungi Google Sheets untuk pemindaian konflik.');
+    } catch (err) {
+      const isHtmlErr = Boolean(err && err.htmlError);
+      setApiConnectionState('offline', isHtmlErr ? 'Izin/Web App GSheets bermasalah' : 'Gagal memindai GSheets', null);
+      C.showToast(isHtmlErr && err.message ? err.message : 'Gagal menghubungi Google Sheets untuk pemindaian konflik.');
     } finally {
       if (btn) btn.disabled = false;
     }

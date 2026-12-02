@@ -53,34 +53,97 @@
     }
   }
 
-  /* ================= SAFE STORAGE (FIREFOX PARTITIONED/BLOCKED FALLBACK) ================= */
+  /* ================= SESSION + SAME-DAY STORAGE (LOGIN-LIKE CACHE) ================= */
   const _memStorage = new Map();
-  let _localStorageRef = null;
-  let _localStorageChecked = false;
+  let _sessionStorageRef = null;
+  let _sessionStorageChecked = false;
+  const SESSION_DAY_KEY = '__mon_session_day__';
+  const LEGACY_LS_CLEANED_FLAG = '__mon_ls_purged_v1__';
 
-  function getSafeLocalStorage() {
-    if (_localStorageChecked) return _localStorageRef;
-    _localStorageChecked = true;
+  function getTodaySessionStamp() {
+    try {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function isMonitoringStorageKey(k) {
+    return /^(?:master_mp_pool_global|line_mp_|attendance_|achievements_|target_proses_|gsheet_active_month_|mp_|cc_sel_|resume_|__mon_)/.test(String(k || ''));
+  }
+
+  function purgeLegacyLocalStorageOnce() {
     try {
       const ls = window.localStorage;
-      if (ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function') {
-        const probe = '__mon_ls_probe__';
-        ls.setItem(probe, '1');
-        ls.removeItem(probe);
-        _localStorageRef = ls;
+      if (!ls || typeof ls.length !== 'number') return;
+      const ss = _sessionStorageRef;
+      if (ss && ss.getItem(LEGACY_LS_CLEANED_FLAG) === '1') return;
+      const toRemove = [];
+      for (let i = 0; i < ls.length; i++) {
+        const k = ls.key(i);
+        if (k && isMonitoringStorageKey(k)) toRemove.push(k);
+      }
+      toRemove.forEach(k => {
+        try { ls.removeItem(k); } catch (_e) { /* ignore */ }
+      });
+      if (ss) {
+        try { ss.setItem(LEGACY_LS_CLEANED_FLAG, '1'); } catch (_e) { /* ignore */ }
+      }
+    } catch (_e) { /* ignore partitioned/blocked localStorage */ }
+  }
+
+  function ensureSameDaySessionValid(ss) {
+    const todayStamp = getTodaySessionStamp();
+    if (!todayStamp) return;
+    try {
+      const prevDay = ss ? ss.getItem(SESSION_DAY_KEY) : _memStorage.get(SESSION_DAY_KEY);
+      if (prevDay && prevDay !== todayStamp) {
+        _memStorage.clear();
+        if (ss) {
+          const toRemove = [];
+          for (let i = 0; i < ss.length; i++) {
+            const k = ss.key(i);
+            if (k && isMonitoringStorageKey(k)) toRemove.push(k);
+          }
+          toRemove.forEach(k => {
+            try { ss.removeItem(k); } catch (_e) { /* ignore */ }
+          });
+        }
+      }
+      if (ss) ss.setItem(SESSION_DAY_KEY, todayStamp);
+      _memStorage.set(SESSION_DAY_KEY, todayStamp);
+    } catch (_e) { /* ignore */ }
+  }
+
+  function getSafeSessionStorage() {
+    if (_sessionStorageChecked) {
+      ensureSameDaySessionValid(_sessionStorageRef);
+      return _sessionStorageRef;
+    }
+    _sessionStorageChecked = true;
+    try {
+      const ss = window.sessionStorage;
+      if (ss && typeof ss.getItem === 'function' && typeof ss.setItem === 'function') {
+        const probe = '__mon_ss_probe__';
+        ss.setItem(probe, '1');
+        ss.removeItem(probe);
+        _sessionStorageRef = ss;
       }
     } catch (_e) {
-      _localStorageRef = null;
+      _sessionStorageRef = null;
     }
-    return _localStorageRef;
+    ensureSameDaySessionValid(_sessionStorageRef);
+    purgeLegacyLocalStorageOnce();
+    return _sessionStorageRef;
   }
 
   function safeGetItem(key) {
     const k = String(key);
     try {
-      const ls = getSafeLocalStorage();
-      if (ls) {
-        const v = ls.getItem(k);
+      const ss = getSafeSessionStorage();
+      if (ss) {
+        const v = ss.getItem(k);
         if (v !== null) {
           _memStorage.set(k, v);
           return v;
@@ -95,8 +158,8 @@
     const s = String(val);
     _memStorage.set(k, s);
     try {
-      const ls = getSafeLocalStorage();
-      if (ls) ls.setItem(k, s);
+      const ss = getSafeSessionStorage();
+      if (ss) ss.setItem(k, s);
     } catch (_e) { /* ignore */ }
   }
 
@@ -104,18 +167,18 @@
     const k = String(key);
     _memStorage.delete(k);
     try {
-      const ls = getSafeLocalStorage();
-      if (ls) ls.removeItem(k);
+      const ss = getSafeSessionStorage();
+      if (ss) ss.removeItem(k);
     } catch (_e) { /* ignore */ }
   }
 
   function safeListKeys() {
     const keys = new Set(_memStorage.keys());
     try {
-      const ls = getSafeLocalStorage();
-      if (ls) {
-        for (let i = 0; i < ls.length; i++) {
-          const k = ls.key(i);
+      const ss = getSafeSessionStorage();
+      if (ss) {
+        for (let i = 0; i < ss.length; i++) {
+          const k = ss.key(i);
           if (k) keys.add(k);
         }
       }
@@ -128,10 +191,10 @@
     try {
       window.addEventListener('storage', (e) => {
         try {
-          if (e && e.key && typeof e.newValue === 'string') {
+          if (e && e.storageArea === window.sessionStorage && e.key && typeof e.newValue === 'string') {
             _memStorage.set(e.key, e.newValue);
+            handler(e);
           }
-          handler(e);
         } catch (_err) { /* ignore */ }
       });
     } catch (_e) { /* ignore */ }
@@ -266,6 +329,12 @@
     return String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
+  function normalizeNikKey(nik) {
+    const s = String(nik ?? '').trim();
+    if (!s) return '';
+    return s.replace(/^0+/, '') || '0';
+  }
+
   function extractJoinDate(raw) {
     if (!raw || typeof raw !== 'object') return '';
     const candidates = [
@@ -306,6 +375,7 @@
       section,
       shift,
       proses,
+      kategori: proses,
       joinDate,
       oldNik,
       nikChangeDate
@@ -435,16 +505,37 @@
 
   function syncIdentities(mpList) {
     const reg = loadIdentityRegistry();
-    const incomingNiks = new Set(mpList.map(m => m.nik).filter(Boolean));
+    const incomingNiks = new Set();
+    mpList.forEach(m => {
+      if (m && m.nik) {
+        incomingNiks.add(m.nik);
+        const sn = normalizeNikKey(m.nik);
+        if (sn) incomingNiks.add(sn);
+      }
+    });
     const todayStr = toISODate(new Date());
+
+    const findExistingIdByNik = (rawNik) => {
+      if (!rawNik) return null;
+      if (reg.nikToMpId[rawNik]) return reg.nikToMpId[rawNik];
+      const stripped = normalizeNikKey(rawNik);
+      if (stripped && reg.nikToMpId[stripped]) return reg.nikToMpId[stripped];
+      const keys = Object.keys(reg.nikToMpId);
+      for (let i = 0; i < keys.length; i++) {
+        if (normalizeNikKey(keys[i]) === stripped) {
+          return reg.nikToMpId[keys[i]];
+        }
+      }
+      return null;
+    };
 
     mpList.forEach(mp => {
       if (!mp.nik) return;
       const normName = normalizeName(mp.name);
 
       // 1. Direct explicit oldNik field from GSheets
-      if (mp.oldNik && mp.oldNik !== mp.nik) {
-        let existingId = reg.nikToMpId[mp.oldNik] || reg.nikToMpId[mp.nik];
+      if (mp.oldNik && normalizeNikKey(mp.oldNik) !== normalizeNikKey(mp.nik)) {
+        let existingId = findExistingIdByNik(mp.oldNik) || findExistingIdByNik(mp.nik);
         if (!existingId) {
           existingId = `MP_${normName}_${mp.joinDate || 'NA'}`;
         }
@@ -481,17 +572,19 @@
         return;
       }
 
-      // 2. Existing NIK already mapped
-      if (reg.nikToMpId[mp.nik]) {
-        const id = reg.nikToMpId[mp.nik];
-        const rec = reg.byMpId[id];
+      // 2. Existing NIK already mapped (exact or leading-zero-normalized fallback)
+      const mappedId = findExistingIdByNik(mp.nik);
+      if (mappedId) {
+        const rec = reg.byMpId[mappedId];
         if (rec) {
           rec.canonicalName = mp.name || rec.canonicalName;
           rec.normName = normName || rec.normName;
           if (mp.joinDate) rec.joinDate = mp.joinDate;
           rec.currentNik = mp.nik;
+          if (!rec.allNiks.includes(mp.nik)) rec.allNiks.push(mp.nik);
         }
-        mp.mpId = id;
+        reg.nikToMpId[mp.nik] = mappedId;
+        mp.mpId = mappedId;
         return;
       }
 
@@ -501,7 +594,7 @@
       for (const rec of allRecs) {
         if (rec.normName && normName && rec.normName === normName) {
           const sameJoin = !mp.joinDate || !rec.joinDate || mp.joinDate === rec.joinDate;
-          const oldNikReplaced = !incomingNiks.has(rec.currentNik);
+          const oldNikReplaced = !incomingNiks.has(rec.currentNik) && !incomingNiks.has(normalizeNikKey(rec.currentNik));
           if (sameJoin && oldNikReplaced) {
             matchedRec = rec;
             break;
@@ -511,7 +604,7 @@
 
       if (matchedRec) {
         const prevNik = matchedRec.currentNik;
-        if (prevNik && prevNik !== mp.nik) {
+        if (prevNik && normalizeNikKey(prevNik) !== normalizeNikKey(mp.nik)) {
           const dup = matchedRec.history.some(h => h.oldNik === prevNik && h.newNik === mp.nik);
           if (!dup) {
             matchedRec.history.push({
@@ -550,7 +643,22 @@
 
   function getIdentityInfo(mp) {
     const reg = loadIdentityRegistry();
-    const id = (mp && mp.mpId) || (mp && reg.nikToMpId[mp.nik]);
+    let id = (mp && mp.mpId) || (mp && reg.nikToMpId[mp.nik]);
+    if (!id && mp && mp.nik) {
+      const stripped = normalizeNikKey(mp.nik);
+      if (stripped) {
+        id = reg.nikToMpId[stripped];
+        if (!id) {
+          const keys = Object.keys(reg.nikToMpId);
+          for (let i = 0; i < keys.length; i++) {
+            if (normalizeNikKey(keys[i]) === stripped) {
+              id = reg.nikToMpId[keys[i]];
+              break;
+            }
+          }
+        }
+      }
+    }
     if (id && reg.byMpId[id]) return reg.byMpId[id];
     return {
       mpId: id || (mp ? mp.nik : ''),
@@ -577,6 +685,29 @@
     return arr;
   }
 
+  const _strippedMapIndexCache = new WeakMap();
+
+  function getStrippedRowFromMap(monthMap, nik) {
+    if (!monthMap || !nik) return undefined;
+    const stripped = normalizeNikKey(nik);
+    if (!stripped) return undefined;
+    if (monthMap[stripped] !== undefined) return monthMap[stripped];
+    const keys = Object.keys(monthMap);
+    let cached = _strippedMapIndexCache.get(monthMap);
+    if (!cached || cached.count !== keys.length) {
+      const idx = new Map();
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const sk = normalizeNikKey(k);
+        if (sk && !idx.has(sk)) idx.set(sk, k);
+      }
+      cached = { count: keys.length, idx };
+      _strippedMapIndexCache.set(monthMap, cached);
+    }
+    const matchedKey = cached.idx.get(stripped);
+    return matchedKey ? monthMap[matchedKey] : undefined;
+  }
+
   function resolveMpDayValue(monthMap, mp, day) {
     if (!monthMap || !mp) return undefined;
     const primaryNik = mp.nik;
@@ -587,19 +718,27 @@
       }
     }
     const niks = getAllNiksForMp(mp);
-    if (niks.length <= 1) {
-      if (niks.length === 1 && niks[0] !== primaryNik) {
-        const row = monthMap[niks[0]];
-        if (row && row[day] !== undefined) return row[day];
-      }
-      return undefined;
-    }
     for (let i = niks.length - 1; i >= 0; i--) {
       const k = niks[i];
       if (k === primaryNik) continue;
       const row = monthMap[k];
       if (row && row[day] !== undefined) {
         return row[day];
+      }
+    }
+    // Fallback: leading-zero-normalized NIK matching (e.g. 000608260026 <-> 608260026)
+    if (primaryNik) {
+      const strippedRow = getStrippedRowFromMap(monthMap, primaryNik);
+      if (strippedRow && strippedRow[day] !== undefined) {
+        return strippedRow[day];
+      }
+    }
+    for (let i = niks.length - 1; i >= 0; i--) {
+      const k = niks[i];
+      if (k === primaryNik) continue;
+      const strippedRow = getStrippedRowFromMap(monthMap, k);
+      if (strippedRow && strippedRow[day] !== undefined) {
+        return strippedRow[day];
       }
     }
     return undefined;
@@ -639,38 +778,56 @@
     saveIdentityRegistry(reg);
   }
 
-  /* ================= MULTI-MONTH STORAGE HELPERS ================= */
+  /* ================= MULTI-MONTH STORAGE HELPERS (STRICT MONTH ISOLATION) ================= */
   function monthKey(prefix, line, year, month) {
-    return `${prefix}_${line}_${year}_${pad2(month)}`;
+    const canon = canonicalLineName(line) || line;
+    return `${prefix}_${canon}_${Number(year)}_${pad2(Number(month))}`;
   }
 
   function loadMonthStore(prefix, line, year, month, fallbackEmpty) {
-    const key = monthKey(prefix, line, year, month);
+    const y = Number(year);
+    const m = Number(month);
+    const canon = canonicalLineName(line) || line;
+    const key = monthKey(prefix, canon, y, m);
     try {
       const raw = safeGetItem(key);
-      if (raw) return JSON.parse(raw);
-    } catch (e) { /* ignore */ }
-
-    // Backward-compatible migration from legacy single-key storage for current month
-    const now = new Date();
-    if (year === now.getFullYear() && month === (now.getMonth() + 1)) {
-      const legacyKey = `${prefix}_${line}`;
-      try {
-        const legacy = safeGetItem(legacyKey);
-        if (legacy) {
-          const parsed = JSON.parse(legacy);
-          safeSetItem(key, legacy);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.__meta && 'data' in parsed) {
+          const meta = parsed.__meta;
+          const sameMonth = Number(meta.year) === y && Number(meta.month) === m;
+          const sameLine = !meta.line || (canonicalLineName(meta.line) || meta.line) === canon;
+          const sameDay = !meta.sessionDay || meta.sessionDay === getTodaySessionStamp();
+          if (sameMonth && sameLine && sameDay && parsed.data !== undefined) {
+            return parsed.data;
+          }
+          safeRemoveItem(key);
+        } else {
           return parsed;
         }
-      } catch (e) { /* ignore */ }
-    }
+      }
+    } catch (e) { /* ignore */ }
     return typeof fallbackEmpty === 'function' ? fallbackEmpty() : fallbackEmpty;
   }
 
   function saveMonthStore(prefix, line, year, month, data) {
-    const key = monthKey(prefix, line, year, month);
+    const y = Number(year);
+    const m = Number(month);
+    const canon = canonicalLineName(line) || line;
+    const key = monthKey(prefix, canon, y, m);
     try {
-      safeSetItem(key, JSON.stringify(data));
+      const envelope = {
+        __meta: {
+          prefix,
+          line: canon,
+          year: y,
+          month: m,
+          sessionDay: getTodaySessionStamp(),
+          savedAt: new Date().toISOString()
+        },
+        data
+      };
+      safeSetItem(key, JSON.stringify(envelope));
     } catch (e) { /* ignore */ }
   }
 
@@ -1217,6 +1374,12 @@
   }
 
   /* ================= GOOGLE SHEETS PROXY-FIRST FETCH HELPERS ================= */
+  function createHtmlResponseError(customMsg) {
+    const err = new Error(customMsg || 'Web App Google Apps Script mengembalikan halaman HTML. Periksa izin akses Web App ("Anyone") atau URL deployment.');
+    err.htmlError = true;
+    return err;
+  }
+
   async function gsheetGet(target, params, fallbackUrl) {
     const qs = new URLSearchParams();
     qs.set('target', target);
@@ -1229,19 +1392,35 @@
       try {
         const resp = await fetch(appUrl(`api/gsheet-proxy?${qs.toString()}`), {
           method: 'GET',
+          redirect: 'follow',
           cache: 'no-store'
         });
         if (resp.status === 404 || resp.status === 405) {
           _apiBackendAvailable = false;
-        } else if (resp.ok) {
-          const ct = String(resp.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('json') || !ct.includes('html')) {
-            return await resp.json();
+        } else {
+          const rawText = await resp.text();
+          if (String(rawText || '').trimStart().startsWith('<')) {
+            _apiBackendAvailable = false;
+          } else {
+            let parsedJson = null;
+            try { parsedJson = JSON.parse(rawText); } catch (_p) { parsedJson = null; }
+            if (resp.ok && parsedJson !== null) {
+              if (parsedJson && parsedJson.htmlError) {
+                throw createHtmlResponseError(parsedJson.error);
+              }
+              return parsedJson;
+            }
+            if (parsedJson && parsedJson.htmlError) {
+              throw createHtmlResponseError(parsedJson.error);
+            }
+            if (!resp.ok && parsedJson && parsedJson.error) {
+              throw new Error(parsedJson.error);
+            }
           }
-          _apiBackendAvailable = false;
         }
-      } catch (_proxyErr) {
-        // Fallback to direct fetch below if running without Express backend
+      } catch (proxyErr) {
+        if (proxyErr && proxyErr.htmlError) throw proxyErr;
+        // Fallback to direct fetch below if proxy unreachable
       }
     }
 
@@ -1252,8 +1431,16 @@
       if (v !== undefined && v !== null && v !== '') directUrl.searchParams.set(k, String(v));
     });
     const directResp = await fetch(directUrl.toString(), { method: 'GET', redirect: 'follow' });
+    const text = await directResp.text();
+    if (String(text || '').trimStart().startsWith('<')) {
+      throw createHtmlResponseError();
+    }
     if (!directResp.ok) throw new Error(`HTTP ${directResp.status}`);
-    return await directResp.json();
+    try {
+      return JSON.parse(text);
+    } catch (_e) {
+      throw new Error('Respons Google Sheets bukan JSON yang valid.');
+    }
   }
 
   async function gsheetPost(target, payload, fallbackUrl) {
@@ -1262,13 +1449,29 @@
       try {
         const resp = await fetch(appUrl(`api/gsheet-proxy?target=${encodeURIComponent(target)}`), {
           method: 'POST',
+          redirect: 'follow',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload || {})
         });
         if (resp.status === 404 || resp.status === 405) {
           _apiBackendAvailable = false;
-        } else if (resp.ok) {
-          return { ok: true, data: await resp.json().catch(() => ({})) };
+        } else {
+          const rawText = await resp.text();
+          if (String(rawText || '').trimStart().startsWith('<')) {
+            _apiBackendAvailable = false;
+          } else {
+            let parsedJson = null;
+            try { parsedJson = JSON.parse(rawText); } catch (_p) { parsedJson = null; }
+            if (parsedJson && parsedJson.htmlError) {
+              return { ok: false, htmlError: true, error: parsedJson.error || createHtmlResponseError().message };
+            }
+            if (resp.ok) {
+              return { ok: true, data: parsedJson || {} };
+            }
+            if (parsedJson && parsedJson.error) {
+              return { ok: false, error: parsedJson.error };
+            }
+          }
         }
       } catch (_proxyErr) {
         // Fallback to direct GAS POST below
@@ -1280,16 +1483,31 @@
     try {
       const r = await fetch(directBase, {
         method: 'POST',
+        redirect: 'follow',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify(payload || {})
       });
-      if (r.ok) return { ok: true };
-      throw new Error(`HTTP ${r.status}`);
+      const text = await r.text();
+      if (String(text || '').trimStart().startsWith('<')) {
+        return {
+          ok: false,
+          htmlError: true,
+          error: 'Web App Google Apps Script mengembalikan halaman HTML saat simpan. Periksa izin akses Web App ("Anyone").'
+        };
+      }
+      if (!r.ok) return { ok: false, error: `HTTP ${r.status}` };
+      let data = {};
+      try { data = JSON.parse(text); } catch (_e) { data = { raw: text.slice(0, 300) }; }
+      if (data && (data.success === false || data.status === 'error')) {
+        return { ok: false, error: data.message || data.error || 'Gagal menyimpan ke Google Sheets.' };
+      }
+      return { ok: true, data };
     } catch (_e1) {
       try {
         await fetch(directBase, {
           method: 'POST',
           mode: 'no-cors',
+          redirect: 'follow',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify(payload || {})
         });
@@ -1341,38 +1559,71 @@
     } catch (_e) { /* ignore */ }
   }
 
+  function extractYearMonthFromSheetName(sheetName) {
+    const m = String(sheetName || '').match(/(\d{4})_(\d{1,2})$/);
+    if (!m) return { year: null, month: null };
+    const yr = Number(m[1]);
+    const mo = Number(m[2]);
+    if (yr >= 2020 && mo >= 1 && mo <= 12) return { year: yr, month: mo };
+    return { year: null, month: null };
+  }
+
   async function fetchMasterManpowerFromGsheets() {
     let rawList = [];
+    let firstHtmlErr = null;
     try {
       const res = await gsheetGet('abs', { action: 'getManpower' }, DEFAULT_GSHEET_ABS_URL);
       rawList = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
-    } catch (_e1) {
+    } catch (e1) {
+      if (e1 && e1.htmlError) firstHtmlErr = e1;
       rawList = [];
     }
 
     if (rawList.length === 0) {
-      const res2 = await gsheetGet('ach', { action: 'getManpower' }, DEFAULT_GSHEET_ACH_URL);
-      rawList = Array.isArray(res2) ? res2 : (Array.isArray(res2?.data) ? res2.data : []);
+      try {
+        const res2 = await gsheetGet('ach', { action: 'getManpower' }, DEFAULT_GSHEET_ACH_URL);
+        rawList = Array.isArray(res2) ? res2 : (Array.isArray(res2?.data) ? res2.data : []);
+      } catch (e2) {
+        if (firstHtmlErr) throw firstHtmlErr;
+        throw e2;
+      }
     }
 
     const cleaned = rawList.map(normalizeMpRecord).filter(m => m.nik);
     if (cleaned.length > 0) {
       return saveMasterPool(cleaned);
     }
+    if (firstHtmlErr) throw firstHtmlErr;
     throw new Error('Data Master MP dari Google Sheets kosong.');
   }
 
-  function parseAttendanceResponse(res) {
+  function parseAttendanceResponse(res, expectedYear, expectedMonth) {
     let rawParsed = null;
+    let keyYear = null;
+    let keyMonth = null;
+    const sheetYm = extractYearMonthFromSheetName(res && res.sheet);
+    const targetY = expectedYear ? Number(expectedYear) : null;
+    const targetM = expectedMonth ? Number(expectedMonth) : null;
+
     if (res && res.attendance && typeof res.attendance === 'object') {
       rawParsed = res.attendance;
     } else if (res && res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
       rawParsed = {};
       Object.keys(res.data).forEach(k => {
-        const match = k.match(/_MP_(.+)_(\d+)$/);
-        if (match) {
-          const nik = String(match[1]).trim();
-          const d = parseInt(match[2], 10);
+        const fullMatch = k.match(/^(\d{4})_(\d{1,2})_MP_(.+)_(\d+)$/);
+        const shortMatch = fullMatch ? null : k.match(/_MP_(.+)_(\d+)$/);
+        if (fullMatch) {
+          const ky = Number(fullMatch[1]);
+          const km = Number(fullMatch[2]);
+          if (targetY && targetM && (ky !== targetY || km !== targetM)) return;
+          if (!keyYear) { keyYear = ky; keyMonth = km; }
+          const nik = String(fullMatch[3]).trim();
+          const d = parseInt(fullMatch[4], 10);
+          if (!rawParsed[nik]) rawParsed[nik] = {};
+          rawParsed[nik][d] = res.data[k];
+        } else if (shortMatch) {
+          const nik = String(shortMatch[1]).trim();
+          const d = parseInt(shortMatch[2], 10);
           if (!rawParsed[nik]) rawParsed[nik] = {};
           rawParsed[nik][d] = res.data[k];
         }
@@ -1409,13 +1660,16 @@
       parsed,
       activeNiks,
       totalEntries,
-      year: res && res.year ? Number(res.year) : null,
-      month: res && res.month ? Number(res.month) : null
+      year: (res && res.year ? Number(res.year) : null) || sheetYm.year || keyYear || null,
+      month: (res && res.month ? Number(res.month) : null) || sheetYm.month || keyMonth || null,
+      sheet: (res && res.sheet) || null
     };
   }
 
-  function parseAchievementResponse(res) {
+  function parseAchievementResponse(res, _expectedYear, _expectedMonth) {
     let rawParsed = null;
+    const sheetYm = extractYearMonthFromSheetName(res && res.sheet);
+
     if (res && res.achievements && typeof res.achievements === 'object') {
       rawParsed = {
         OUTPUT: res.achievements.OUTPUT || res.achievements.output || {},
@@ -1472,8 +1726,9 @@
       parsed,
       activeNiks: Array.from(activeNikSet),
       totalEntries,
-      year: res && res.year ? Number(res.year) : null,
-      month: res && res.month ? Number(res.month) : null
+      year: (res && res.year ? Number(res.year) : null) || sheetYm.year || null,
+      month: (res && res.month ? Number(res.month) : null) || sheetYm.month || null,
+      sheet: (res && res.sheet) || null
     };
   }
 
@@ -1491,6 +1746,34 @@
         days && typeof days === 'object' && Object.values(days).some(v => v !== '' && v !== null && v !== undefined)
       )
     );
+  }
+
+  function replaceAttendanceStoreFromGsheets(line, year, month, parsed) {
+    const canon = canonicalLineName(line) || line;
+    const next = {};
+    Object.keys(parsed || {}).forEach(rawNik => {
+      const nik = String(rawNik).trim();
+      if (!nik || !parsed[rawNik]) return;
+      next[nik] = { ...parsed[rawNik] };
+    });
+    saveMonthStore('attendance', canon, year, month, next);
+    return next;
+  }
+
+  function replaceAchievementStoreFromGsheets(line, year, month, parsed) {
+    const canon = canonicalLineName(line) || line;
+    const prev = loadMonthStore('achievements', canon, year, month, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
+    const next = { OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: (prev && prev.STATUS) || {} };
+    ['OUTPUT', 'WOS', 'DOWNTIME'].forEach(metric => {
+      if (!parsed || !parsed[metric]) return;
+      Object.keys(parsed[metric]).forEach(rawNik => {
+        const nik = String(rawNik).trim();
+        if (!nik || !parsed[metric][rawNik]) return;
+        next[metric][nik] = { ...parsed[metric][rawNik] };
+      });
+    });
+    saveMonthStore('achievements', canon, year, month, next);
+    return next;
   }
 
   function mergeAttendanceStoreIntoLocal(line, year, month, parsed) {
@@ -1555,28 +1838,31 @@
 
   function loadLineRoster(activeLine) {
     const canon = canonicalLineName(activeLine) || activeLine;
+    const absKey = `line_mp_abs_${canon}`;
     const unifiedKey = `line_mp_unified_${canon}`;
-    const candidates = [unifiedKey, `line_mp_abs_${canon}`, `line_mp_${canon}`];
+    const candidates = [absKey, unifiedKey, `line_mp_${canon}`];
     const master = getMasterPool();
     const masterHasReal = hasRealManpower(master);
+    const excludedAbs = getExcludedMpKeys(canon, 'abs');
 
     for (const k of candidates) {
       try {
         const raw = safeGetItem(k);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) {
+          if (Array.isArray(parsed)) {
             let norm = parsed.map(normalizeMpRecord);
             if (masterHasReal) {
               norm = norm.filter(m => !isDemoNik(m.nik));
             }
-            if (norm.length > 0) {
-              syncIdentities(norm);
-              if (k !== unifiedKey) {
-                safeSetItem(unifiedKey, JSON.stringify(norm));
-              }
-              return norm;
+            if (excludedAbs.size > 0) {
+              norm = norm.filter(m => !isMpExcludedFromModule(excludedAbs, m));
             }
+            syncIdentities(norm);
+            if (k !== absKey) {
+              safeSetItem(absKey, JSON.stringify(norm));
+            }
+            return norm;
           }
         }
       } catch (e) { /* ignore */ }
@@ -1585,7 +1871,7 @@
     // Fallback: derive from Master Pool if available
     if (master.length > 0) {
       const matched = master
-        .filter(m => resolveMpCanonicalLine(m) === canon)
+        .filter(m => resolveMpCanonicalLine(m) === canon && !isMpExcludedFromModule(excludedAbs, m))
         .sort((a, b) => a.shift.localeCompare(b.shift) || a.name.localeCompare(b.name));
       if (matched.length > 0) {
         saveLineRoster(canon, matched);
@@ -1607,28 +1893,94 @@
     return norm;
   }
 
+  /* ================= INDEPENDENT PER-MODULE MP EXCLUSIONS ================= */
+  function excludedModuleKey(line, mod) {
+    const canon = canonicalLineName(line) || line;
+    return `mp_excluded_${mod === 'ach' ? 'ach' : 'abs'}_${canon}`;
+  }
+
+  function getExcludedMpKeys(line, mod) {
+    try {
+      const raw = safeGetItem(excludedModuleKey(line, mod));
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr.map(x => String(x || '').trim()).filter(Boolean));
+      }
+    } catch (_e) { /* ignore */ }
+    return new Set();
+  }
+
+  function saveExcludedMpKeys(line, mod, set) {
+    try {
+      safeSetItem(excludedModuleKey(line, mod), JSON.stringify(Array.from(set)));
+    } catch (_e) { /* ignore */ }
+  }
+
+  function isMpExcludedFromModule(excludedSet, mp) {
+    if (!excludedSet || excludedSet.size === 0 || !mp) return false;
+    const info = getIdentityInfo(mp);
+    if (info.mpId && excludedSet.has(info.mpId)) return true;
+    const candidates = [mp.nik, ...(info.allNiks || [])].filter(Boolean);
+    for (let i = 0; i < candidates.length; i++) {
+      const k = String(candidates[i]).trim();
+      if (excludedSet.has(k) || excludedSet.has(normalizeNikKey(k))) return true;
+    }
+    return false;
+  }
+
+  function excludeMpFromModule(line, scope, nikOrMp) {
+    const canon = canonicalLineName(line) || line;
+    const mods = scope === 'both' ? ['abs', 'ach'] : [scope === 'ach' ? 'ach' : 'abs'];
+    const mpObj = (nikOrMp && typeof nikOrMp === 'object') ? nikOrMp : { nik: String(nikOrMp || '').trim() };
+    const info = getIdentityInfo(mpObj);
+    const keysToAdd = new Set([mpObj.nik, normalizeNikKey(mpObj.nik), info.mpId, ...(info.allNiks || [])].filter(Boolean));
+
+    mods.forEach(mod => {
+      const set = getExcludedMpKeys(canon, mod);
+      keysToAdd.forEach(k => set.add(k));
+      saveExcludedMpKeys(canon, mod, set);
+    });
+  }
+
+  function unexcludeMpFromModule(line, scope, nikOrMp) {
+    const canon = canonicalLineName(line) || line;
+    const mods = scope === 'both' ? ['abs', 'ach'] : [scope === 'ach' ? 'ach' : 'abs'];
+    const mpObj = (nikOrMp && typeof nikOrMp === 'object') ? nikOrMp : { nik: String(nikOrMp || '').trim() };
+    const info = getIdentityInfo(mpObj);
+    const keysToRemove = new Set([mpObj.nik, normalizeNikKey(mpObj.nik), info.mpId, ...(info.allNiks || [])].filter(Boolean));
+    (info.allNiks || []).forEach(n => keysToRemove.add(normalizeNikKey(n)));
+
+    mods.forEach(mod => {
+      const set = getExcludedMpKeys(canon, mod);
+      let changed = false;
+      keysToRemove.forEach(k => { if (set.delete(k)) changed = true; });
+      if (changed) saveExcludedMpKeys(canon, mod, set);
+    });
+  }
+
   function loadAchievementLineRoster(activeLine) {
     const canon = canonicalLineName(activeLine) || activeLine;
     const achKey = `line_mp_ach_${canon}`;
     const master = getMasterPool();
     const masterHasReal = hasRealManpower(master);
+    const excludedAch = getExcludedMpKeys(canon, 'ach');
     try {
       const raw = safeGetItem(achKey);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           let norm = parsed.map(normalizeMpRecord);
           if (masterHasReal) norm = norm.filter(m => !isDemoNik(m.nik));
-          if (norm.length > 0) {
-            syncIdentities(norm);
-            return norm;
-          }
+          if (excludedAch.size > 0) norm = norm.filter(m => !isMpExcludedFromModule(excludedAch, m));
+          syncIdentities(norm);
+          return norm;
         }
       }
     } catch (_e) { /* ignore */ }
     const full = loadLineRoster(canon);
     const direct = full.filter(m => (m.proses || 'DIRECT').toUpperCase().trim() === 'DIRECT');
-    return direct.length > 0 ? direct : full;
+    const base = (direct.length > 0 ? direct : full).filter(m => !isMpExcludedFromModule(excludedAch, m));
+    return base;
   }
 
   function saveAchievementLineRoster(activeLine, list) {
@@ -1644,21 +1996,29 @@
   /**
    * Reconciles a line's roster authoritatively against the latest Master Pool + any live GSheets NIKs
    * that actually have Attendance/Achievement data in this line:
+   * - Respects independent per-module exclusions (Absensi vs Achievements)
    * - Removes stale demo MPs when real GSheets Master Pool is present
-   * - Always includes ALL MPs from Master Pool belonging to this line (directOnly optional for Achievement)
-   * - Always includes any MP (even INDIRECT or helper from another line) whose NIK has real data in extraActiveNiks
-   * - Preserves real manually-added non-demo MPs from previous local roster
+   * - Includes ALL MPs from Master Pool belonging to this line (directOnly optional for Achievement)
+   * - Includes any non-excluded MP whose NIK has real data in extraActiveNiks (with leading-zero normalization)
    */
   function reconcileLineRosterWithMaster(activeLine, masterPool, extraActiveNiks, options) {
     const canon = canonicalLineName(activeLine) || activeLine;
     const opts = options || {};
     const directOnly = Boolean(opts.directOnly);
+    const mod = directOnly ? 'ach' : 'abs';
+    const excludedSet = getExcludedMpKeys(canon, mod);
+
     const pool = Array.isArray(masterPool) && masterPool.length > 0 ? masterPool : getMasterPool();
     const realPool = hasRealManpower(pool);
 
-    const activeNikSet = new Set(
-      (extraActiveNiks || []).map(n => String(n || '').trim()).filter(Boolean)
-    );
+    const activeNikSet = new Set();
+    (extraActiveNiks || []).forEach(n => {
+      const s = String(n || '').trim();
+      if (!s) return;
+      activeNikSet.add(s);
+      const sn = normalizeNikKey(s);
+      if (sn) activeNikSet.add(sn);
+    });
 
     const byKey = new Map();
     const poolByNik = new Map();
@@ -1671,11 +2031,18 @@
       const id = info.mpId || mp.nik;
       poolById.set(id, mp);
       poolByNik.set(mp.nik, mp);
-      (info.allNiks || []).forEach(n => poolByNik.set(n, mp));
+      const sn = normalizeNikKey(mp.nik);
+      if (sn && !poolByNik.has(sn)) poolByNik.set(sn, mp);
+      (info.allNiks || []).forEach(n => {
+        poolByNik.set(n, mp);
+        const asn = normalizeNikKey(n);
+        if (asn && !poolByNik.has(asn)) poolByNik.set(asn, mp);
+      });
     });
 
     const addEntry = (mp) => {
       if (!mp || !mp.nik) return;
+      if (isMpExcludedFromModule(excludedSet, mp)) return;
       const info = getIdentityInfo(mp);
       const key = info.mpId || mp.nik;
       if (!byKey.has(key)) {
@@ -1697,32 +2064,32 @@
     const baseMembers = (directOnly && directMembers.length > 0) ? directMembers : lineMembers;
     baseMembers.forEach(addEntry);
 
-    // 2. Include ANY Master MP (including INDIRECT in same line like SMV Wirecollect, or helper from another line)
-    //    whose NIK actually has live GSheets data in this line!
+    // 2. Include ANY Master MP whose NIK actually has live GSheets data in this line!
     activeNikSet.forEach(nik => {
-      const found = poolByNik.get(nik);
+      const found = poolByNik.get(nik) || poolByNik.get(normalizeNikKey(nik));
       if (found) {
         addEntry(found);
       } else {
-        // Check if any MP in lineMembers has this NIK as historical NIK
-        const histMatch = lineMembers.find(m => getAllNiksForMp(m).includes(nik));
+        const histMatch = lineMembers.find(m =>
+          getAllNiksForMp(m).some(an => an === nik || normalizeNikKey(an) === normalizeNikKey(nik))
+        );
         if (histMatch) {
           addEntry(histMatch);
         }
       }
     });
 
-    // 3. Preserve previously-added real MPs (only if they still match this line or are manually added helpers)
+    // 3. Preserve previously-added real MPs (unless excluded from this module)
     if (opts.previousList && Array.isArray(opts.previousList)) {
       opts.previousList.forEach(localMp => {
         if (!localMp || !localMp.nik) return;
         if (realPool && isDemoNik(localMp.nik)) return;
+        if (isMpExcludedFromModule(excludedSet, localMp)) return;
         const info = getIdentityInfo(localMp);
-        const found = poolByNik.get(localMp.nik) || poolById.get(info.mpId);
+        const found = poolByNik.get(localMp.nik) || poolByNik.get(normalizeNikKey(localMp.nik)) || poolById.get(info.mpId);
         if (found) {
-          // Only keep if belongs to this line (and matches directOnly OR has active data)
           const foundLine = resolveMpCanonicalLine(found);
-          const hasData = getAllNiksForMp(found).some(n => activeNikSet.has(n));
+          const hasData = getAllNiksForMp(found).some(n => activeNikSet.has(n) || activeNikSet.has(normalizeNikKey(n)));
           const isDirect = (found.proses || 'DIRECT').toUpperCase().trim() === 'DIRECT';
           if (foundLine === canon && (!directOnly || isDirect || hasData)) {
             addEntry({ ...found, shift: found.shift || localMp.shift });
@@ -1738,11 +2105,11 @@
     );
 
     if (directOnly) {
-      // Also ensure the unified full line roster is updated without clobbering INDIRECT MPs
-      if (lineMembers.length > 0) {
-        const sortedFull = lineMembers.slice().sort((a, b) =>
-          (a.shift || '').localeCompare(b.shift || '') || (a.name || '').localeCompare(b.name || '')
-        );
+      if (lineMembers.length > 0 && !safeGetItem(`line_mp_abs_${canon}`)) {
+        const excludedAbs = getExcludedMpKeys(canon, 'abs');
+        const sortedFull = lineMembers
+          .filter(m => !isMpExcludedFromModule(excludedAbs, m))
+          .sort((a, b) => (a.shift || '').localeCompare(b.shift || '') || (a.name || '').localeCompare(b.name || ''));
         saveLineRoster(canon, sortedFull);
       }
       return saveAchievementLineRoster(canon, sorted);
@@ -1763,7 +2130,7 @@
   }
 
   /**
-   * Full resync across Google Sheets Master DB (all ~410 MPs) AND all 8 production lines'
+   * Full resync across Google Sheets Master DB AND all 8 production lines'
    * Attendance & Achievement sheets (fetched in safe 2-line batches to avoid GAS throttling).
    */
   async function syncAllLinesFromGsheets(onProgress) {
@@ -1786,7 +2153,6 @@
     let completedLines = 0;
 
     async function syncSingleLine(line) {
-      // 1. Pull Attendance (default active month from GAS, no year/month so GAS returns active period)
       let absRes = null;
       try {
         absRes = await gsheetGet('abs', { action: 'getAttendance', line }, DEFAULT_GSHEET_ABS_URL);
@@ -1796,16 +2162,15 @@
       const discoveredY = absParsed.year || (getActiveGsheetMonth(line)?.year) || new Date().getFullYear();
       const discoveredM = absParsed.month || (getActiveGsheetMonth(line)?.month) || (new Date().getMonth() + 1);
 
-      // 2. Pull Achievement for that discovered active month (with no-date fallback if needed)
       let achRes = null;
       try {
-        achRes = await gsheetGet('ach', { year: discoveredY, month: discoveredM, line }, DEFAULT_GSHEET_ACH_URL);
+        achRes = await gsheetGet('ach', { action: 'getAchievements', year: discoveredY, month: discoveredM, line }, DEFAULT_GSHEET_ACH_URL);
       } catch (_e) { achRes = null; }
-      let achParsed = parseAchievementResponse(achRes);
+      let achParsed = parseAchievementResponse(achRes, discoveredY, discoveredM);
 
       if (achParsed.totalEntries === 0) {
         try {
-          const achFbRes = await gsheetGet('ach', { line }, DEFAULT_GSHEET_ACH_URL);
+          const achFbRes = await gsheetGet('ach', { action: 'getAchievements', line }, DEFAULT_GSHEET_ACH_URL);
           const achFbParsed = parseAchievementResponse(achFbRes);
           if (achFbParsed.totalEntries > 0) achParsed = achFbParsed;
         } catch (_e) { /* ignore */ }
@@ -1814,11 +2179,11 @@
       const finalY = absParsed.year || achParsed.year || discoveredY;
       const finalM = absParsed.month || achParsed.month || discoveredM;
 
-      if (absParsed.totalEntries > 0) {
-        mergeAttendanceStoreIntoLocal(line, finalY, finalM, absParsed.parsed);
+      if (absRes && (absParsed.totalEntries > 0 || absRes.status === 'success' || absRes.data || absRes.attendance)) {
+        replaceAttendanceStoreFromGsheets(line, finalY, finalM, absParsed.parsed);
       }
-      if (achParsed.totalEntries > 0) {
-        mergeAchievementStoreIntoLocal(line, finalY, finalM, achParsed.parsed);
+      if (achRes && (achParsed.totalEntries > 0 || achRes.success || achRes.achievements)) {
+        replaceAchievementStoreFromGsheets(line, finalY, finalM, achParsed.parsed);
       }
       if (absParsed.totalEntries > 0 || achParsed.totalEntries > 0) {
         setActiveGsheetMonth(line, finalY, finalM);
@@ -2444,7 +2809,7 @@
           let achRes = null;
           const results = await Promise.allSettled([
             gsheetGet('abs', { action: 'getAttendance', year: y, month: m, line: canon }, DEFAULT_GSHEET_ABS_URL),
-            gsheetGet('ach', { year: y, month: m, line: canon }, DEFAULT_GSHEET_ACH_URL)
+            gsheetGet('ach', { action: 'getAchievements', year: y, month: m, line: canon }, DEFAULT_GSHEET_ACH_URL)
           ]);
           if (results[0].status === 'fulfilled') absRes = results[0].value;
           if (results[1].status === 'fulfilled') achRes = results[1].value;
@@ -2468,35 +2833,31 @@
 
           let absChanged = false;
           let parsedAbs = null;
-          if (absRes) {
-            const pAbs = parseAttendanceResponse(absRes);
-            if (pAbs.totalEntries > 0) {
-              const hAbs = fnv1aHash(JSON.stringify(pAbs.parsed));
-              const prevLocalHash = ctrl.hashes.absByYm.get(ymKey) || fnv1aHash(JSON.stringify(loadMonthStore('attendance', canon, y, m, () => ({}))));
-              if (hAbs !== prevLocalHash) {
-                ctrl.hashes.absByYm.set(ymKey, hAbs);
-                mergeAttendanceStoreIntoLocal(canon, y, m, pAbs.parsed);
-                setActiveGsheetMonth(canon, y, m);
-                absChanged = true;
-                parsedAbs = loadMonthStore('attendance', canon, y, m, () => ({}));
-              }
+          if (absRes && (absRes.status === 'success' || absRes.data || absRes.attendance)) {
+            const pAbs = parseAttendanceResponse(absRes, y, m);
+            const hAbs = fnv1aHash(JSON.stringify(pAbs.parsed));
+            const prevLocalHash = ctrl.hashes.absByYm.get(ymKey) || fnv1aHash(JSON.stringify(loadMonthStore('attendance', canon, y, m, () => ({}))));
+            if (pAbs.totalEntries > 0 && hAbs !== prevLocalHash) {
+              ctrl.hashes.absByYm.set(ymKey, hAbs);
+              replaceAttendanceStoreFromGsheets(canon, y, m, pAbs.parsed);
+              setActiveGsheetMonth(canon, y, m);
+              absChanged = true;
+              parsedAbs = loadMonthStore('attendance', canon, y, m, () => ({}));
             }
           }
 
           let achChanged = false;
           let parsedAch = null;
-          if (achRes) {
-            const pAch = parseAchievementResponse(achRes);
-            if (pAch.totalEntries > 0) {
-              const hAch = fnv1aHash(JSON.stringify(pAch.parsed));
-              const prevAchHash = ctrl.hashes.achByYm.get(ymKey) || fnv1aHash(JSON.stringify(loadMonthStore('achievements', canon, y, m, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }))));
-              if (hAch !== prevAchHash) {
-                ctrl.hashes.achByYm.set(ymKey, hAch);
-                mergeAchievementStoreIntoLocal(canon, y, m, pAch.parsed);
-                setActiveGsheetMonth(canon, y, m);
-                achChanged = true;
-                parsedAch = loadMonthStore('achievements', canon, y, m, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
-              }
+          if (achRes && (achRes.success || achRes.achievements || achRes.data)) {
+            const pAch = parseAchievementResponse(achRes, y, m);
+            const hAch = fnv1aHash(JSON.stringify(pAch.parsed));
+            const prevAchHash = ctrl.hashes.achByYm.get(ymKey) || fnv1aHash(JSON.stringify(loadMonthStore('achievements', canon, y, m, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }))));
+            if (pAch.totalEntries > 0 && hAch !== prevAchHash) {
+              ctrl.hashes.achByYm.set(ymKey, hAch);
+              replaceAchievementStoreFromGsheets(canon, y, m, pAch.parsed);
+              setActiveGsheetMonth(canon, y, m);
+              achChanged = true;
+              parsedAch = loadMonthStore('achievements', canon, y, m, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
             }
           }
 
@@ -2805,6 +3166,18 @@
       const k = allNiks[i];
       if (monthMap[k] && monthMap[k][day] !== undefined) {
         return monthMap[k][day];
+      }
+    }
+    if (primaryNik) {
+      const strippedRow = getStrippedRowFromMap(monthMap, primaryNik);
+      if (strippedRow && strippedRow[day] !== undefined) {
+        return strippedRow[day];
+      }
+    }
+    for (let i = allNiks.length - 1; i >= 0; i--) {
+      const strippedRow = getStrippedRowFromMap(monthMap, allNiks[i]);
+      if (strippedRow && strippedRow[day] !== undefined) {
+        return strippedRow[day];
       }
     }
     return undefined;
@@ -3294,15 +3667,20 @@
     parseAttendanceResponse,
     parseAchievementResponse,
     hasNonEmptyMonthData,
+    replaceAttendanceStoreFromGsheets,
+    replaceAchievementStoreFromGsheets,
     mergeAttendanceStoreIntoLocal,
     mergeAchievementStoreIntoLocal,
     normalizeName,
+    normalizeNikKey,
+    stripLeadingZeros: normalizeNikKey,
     normalizeMpRecord,
     calculateTenure,
     syncIdentities,
     getIdentityInfo,
     getAllNiksForMp,
     resolveMpDayValue,
+    resolveDayFast,
     registerManualNikChange,
     getMasterPool,
     saveMasterPool,
@@ -3310,6 +3688,10 @@
     saveLineRoster,
     loadAchievementLineRoster,
     saveAchievementLineRoster,
+    getExcludedMpKeys,
+    excludeMpFromModule,
+    unexcludeMpFromModule,
+    isMpExcludedFromModule,
     reconcileLineRosterWithMaster,
     reconcileAllLineRostersFromMaster,
     syncAllLinesFromGsheets,

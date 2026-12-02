@@ -31,7 +31,7 @@
       if (this.history.length > 120) this.history.shift();
     },
     normalizeNikLoose(nik) {
-      return String(nik || '').trim().replace(/^0+/, '');
+      return C.normalizeNikKey ? C.normalizeNikKey(nik) : String(nik || '').trim().replace(/^0+/, '');
     },
     traceMasterInventory(mps) {
       if (!this.enabled) return;
@@ -311,32 +311,12 @@
     return list.slice(-12);
   }
 
-  function mergeAttendanceStore(canon, year, month, parsed) {
-    if (!parsed || Object.keys(parsed).length === 0) return;
-    const existing = C.loadMonthStore('attendance', canon, year, month, () => ({}));
-    Object.keys(parsed).forEach(rawNik => {
-      const nik = String(rawNik).trim();
-      if (!nik) return;
-      if (!existing[nik]) existing[nik] = {};
-      Object.assign(existing[nik], parsed[rawNik]);
-    });
-    C.saveMonthStore('attendance', canon, year, month, existing);
+  function replaceAttendanceStore(canon, year, month, parsed) {
+    C.replaceAttendanceStoreFromGsheets(canon, year, month, parsed);
   }
 
-  function mergeAchievementStore(canon, year, month, parsed) {
-    if (!parsed) return;
-    const cur = C.loadMonthStore('achievements', canon, year, month, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
-    ['OUTPUT', 'WOS', 'DOWNTIME'].forEach(metric => {
-      if (!parsed[metric]) return;
-      if (!cur[metric]) cur[metric] = {};
-      Object.keys(parsed[metric]).forEach(rawNik => {
-        const nik = String(rawNik).trim();
-        if (!nik) return;
-        if (!cur[metric][nik]) cur[metric][nik] = {};
-        Object.assign(cur[metric][nik], parsed[metric][rawNik]);
-      });
-    });
-    C.saveMonthStore('achievements', canon, year, month, cur);
+  function replaceAchievementStore(canon, year, month, parsed) {
+    C.replaceAchievementStoreFromGsheets(canon, year, month, parsed);
   }
 
   async function pullLineMonthDataFromGsheets(lineName, year, month) {
@@ -348,20 +328,24 @@
 
     const t0 = performance.now();
     const absParams = { action: 'getAttendance', year, month, line: canon };
-    const achParams = { year, month, line: canon };
+    const achParams = { action: 'getAchievements', year, month, line: canon };
 
     const job = Promise.all([
-      C.gsheetGet('abs', absParams, C.DEFAULT_GSHEET_ABS_URL).catch(() => null),
-      C.gsheetGet('ach', achParams, C.DEFAULT_GSHEET_ACH_URL).catch(() => null)
+      C.gsheetGet('abs', absParams, C.DEFAULT_GSHEET_ABS_URL).catch(err => (err && err.htmlError ? { htmlError: true, error: err.message } : null)),
+      C.gsheetGet('ach', achParams, C.DEFAULT_GSHEET_ACH_URL).catch(err => (err && err.htmlError ? { htmlError: true, error: err.message } : null))
     ]).then(([absRes, achRes]) => {
-      const absParsed = C.parseAttendanceResponse(absRes);
-      const achParsed = C.parseAchievementResponse(achRes);
-
-      if (absParsed.totalEntries > 0) {
-        mergeAttendanceStore(canon, year, month, absParsed.parsed);
+      if ((absRes && absRes.htmlError) || (achRes && achRes.htmlError)) {
+        const msg = (absRes && absRes.error) || (achRes && achRes.error) || 'Akses Web App Google Sheets mengembalikan halaman HTML.';
+        C.showToast(`Peringatan Google Sheets (${canon}): ${msg}`);
       }
-      if (achParsed.totalEntries > 0) {
-        mergeAchievementStore(canon, year, month, achParsed.parsed);
+      const absParsed = C.parseAttendanceResponse(absRes, year, month);
+      const achParsed = C.parseAchievementResponse(achRes, year, month);
+
+      if (absRes && !absRes.htmlError && (absRes.status === 'success' || absRes.data || absParsed.totalEntries > 0)) {
+        replaceAttendanceStore(canon, year, month, absParsed.parsed);
+      }
+      if (achRes && !achRes.htmlError && (achRes.success === true || achRes.achievements || achRes.data || achParsed.totalEntries > 0)) {
+        replaceAchievementStore(canon, year, month, achParsed.parsed);
       }
 
       TRACER.traceHandshake({
@@ -390,12 +374,17 @@
   async function discoverActiveGsheetsMonthForLine(canon, currentStartIso, currentEndIso) {
     const t0 = performance.now();
     const absParams = { action: 'getAttendance', line: canon };
-    const achParams = { line: canon };
+    const achParams = { action: 'getAchievements', line: canon };
 
     const [absRes, achRes] = await Promise.all([
-      C.gsheetGet('abs', absParams, C.DEFAULT_GSHEET_ABS_URL).catch(() => null),
-      C.gsheetGet('ach', achParams, C.DEFAULT_GSHEET_ACH_URL).catch(() => null)
+      C.gsheetGet('abs', absParams, C.DEFAULT_GSHEET_ABS_URL).catch(err => (err && err.htmlError ? { htmlError: true, error: err.message } : null)),
+      C.gsheetGet('ach', achParams, C.DEFAULT_GSHEET_ACH_URL).catch(err => (err && err.htmlError ? { htmlError: true, error: err.message } : null))
     ]);
+
+    if ((absRes && absRes.htmlError) || (achRes && achRes.htmlError)) {
+      const msg = (absRes && absRes.error) || (achRes && achRes.error) || 'Akses Web App Google Sheets mengembalikan halaman HTML.';
+      C.showToast(`Peringatan Google Sheets (${canon}): ${msg}`);
+    }
 
     const absParsed = C.parseAttendanceResponse(absRes);
     let achParsed = C.parseAchievementResponse(achRes);
@@ -406,16 +395,17 @@
       return null;
     }
 
+    let finalAchRes = achRes;
     if (achParsed.totalEntries === 0) {
-      const explicitAchRes = await C.gsheetGet('ach', { year: targetY, month: targetM, line: canon }, C.DEFAULT_GSHEET_ACH_URL).catch(() => null);
-      achParsed = C.parseAchievementResponse(explicitAchRes);
+      finalAchRes = await C.gsheetGet('ach', { action: 'getAchievements', year: targetY, month: targetM, line: canon }, C.DEFAULT_GSHEET_ACH_URL).catch(() => null);
+      achParsed = C.parseAchievementResponse(finalAchRes, targetY, targetM);
     }
 
-    if (absParsed.totalEntries > 0) {
-      mergeAttendanceStore(canon, targetY, targetM, absParsed.parsed);
+    if (absRes && !absRes.htmlError && (absRes.status === 'success' || absRes.data || absParsed.totalEntries > 0)) {
+      replaceAttendanceStore(canon, targetY, targetM, absParsed.parsed);
     }
-    if (achParsed.totalEntries > 0) {
-      mergeAchievementStore(canon, targetY, targetM, achParsed.parsed);
+    if (finalAchRes && !finalAchRes.htmlError && (finalAchRes.success === true || finalAchRes.achievements || finalAchRes.data || achParsed.totalEntries > 0)) {
+      replaceAchievementStore(canon, targetY, targetM, achParsed.parsed);
     }
     C.setActiveGsheetMonth(canon, targetY, targetM);
 
@@ -535,7 +525,12 @@
         loadAllManpower();
         const params = getUrlParams();
         if (params.nik) {
-          const found = allMps.find(m => m.nik === params.nik || C.getAllNiksForMp(m).includes(params.nik));
+          const targetNorm = C.normalizeNikKey(params.nik);
+          const found = allMps.find(m =>
+            m.nik === params.nik ||
+            C.normalizeNikKey(m.nik) === targetNorm ||
+            C.getAllNiksForMp(m).some(an => an === params.nik || C.normalizeNikKey(an) === targetNorm)
+          );
           if (found) selectedMpKey = found.mpId || found.nik;
         }
         populateSectionDropdown();
@@ -740,6 +735,16 @@
         let mpDays = null;
         for (const n of niks) {
           if (store[n]) { mpDays = store[n]; break; }
+        }
+        if (!mpDays && C.normalizeNikKey) {
+          const normSet = new Set(niks.map(n => C.normalizeNikKey(n)).filter(Boolean));
+          const storeKeys = Object.keys(store || {});
+          for (let si = 0; si < storeKeys.length; si++) {
+            if (normSet.has(C.normalizeNikKey(storeKeys[si]))) {
+              mpDays = store[storeKeys[si]];
+              break;
+            }
+          }
         }
         if (!mpDays) continue;
 
@@ -1524,7 +1529,12 @@
     }
 
     if (params.nik) {
-      const found = allMps.find(m => m.nik === params.nik || C.getAllNiksForMp(m).includes(params.nik));
+      const targetNorm = C.normalizeNikKey(params.nik);
+      const found = allMps.find(m =>
+        m.nik === params.nik ||
+        C.normalizeNikKey(m.nik) === targetNorm ||
+        C.getAllNiksForMp(m).some(an => an === params.nik || C.normalizeNikKey(an) === targetNorm)
+      );
       if (found) selectedMpKey = found.mpId || found.nik;
     }
 
