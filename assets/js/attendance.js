@@ -901,6 +901,7 @@
     if (records.length === 0) return;
     C.gsheetPost('abs', {
       action: 'saveBatchAttendance',
+      altAction: 'saveAttendance',
       line: ACTIVE_LINE,
       year: y,
       month: m,

@@ -1297,6 +1297,8 @@
   function postAchievementBatch(y, m, d, _shiftLabel, records) {
     if (records.length === 0) return;
     C.gsheetPost('ach', {
+      action: 'saveBatchAchievements',
+      altAction: 'saveAchievements',
       line: ACTIVE_LINE,
       year: y,
       month: m,

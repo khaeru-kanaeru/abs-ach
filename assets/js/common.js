@@ -788,33 +788,37 @@
 
   /* ================= MULTI-MONTH STORAGE HELPERS (STRICT MONTH ISOLATION) ================= */
   function monthKey(prefix, line, year, month) {
-    const canon = canonicalLineName(line) || line;
+    const canon = (canonicalLineName(line) || line).replace(/\s+/g, '_');
     return `${prefix}_${canon}_${Number(year)}_${pad2(Number(month))}`;
   }
 
   function loadMonthStore(prefix, line, year, month, fallbackEmpty) {
     const y = Number(year);
     const m = Number(month);
-    const canon = canonicalLineName(line) || line;
-    const key = monthKey(prefix, canon, y, m);
-    try {
-      const raw = safeGetItem(key);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && parsed.__meta && 'data' in parsed) {
-          const meta = parsed.__meta;
-          const sameMonth = Number(meta.year) === y && Number(meta.month) === m;
-          const sameLine = !meta.line || (canonicalLineName(meta.line) || meta.line) === canon;
-          const sameDay = !meta.sessionDay || meta.sessionDay === getTodaySessionStamp();
-          if (sameMonth && sameLine && sameDay && parsed.data !== undefined) {
-            return parsed.data;
+    const rawCanon = canonicalLineName(line) || line;
+    const canonVariants = [rawCanon, rawCanon.replace(/\s+/g, '_'), rawCanon.replace(/_/g, ' ')];
+    
+    for (const canon of canonVariants) {
+      const key = monthKey(prefix, canon, y, m);
+      try {
+        const raw = safeGetItem(key);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && parsed.__meta && 'data' in parsed) {
+            const meta = parsed.__meta;
+            const sameMonth = Number(meta.year) === y && Number(meta.month) === m;
+            const sameLine = !meta.line || (canonicalLineName(meta.line) || meta.line).replace(/\s+/g, '_') === canon.replace(/\s+/g, '_');
+            const sameDay = !meta.sessionDay || meta.sessionDay === getTodaySessionStamp();
+            if (sameMonth && sameLine && sameDay && parsed.data !== undefined) {
+              return parsed.data;
+            }
+            safeRemoveItem(key);
+          } else {
+            return parsed;
           }
-          safeRemoveItem(key);
-        } else {
-          return parsed;
         }
-      }
-    } catch (e) { /* ignore */ }
+      } catch (e) { /* ignore */ }
+    }
     return typeof fallbackEmpty === 'function' ? fallbackEmpty() : fallbackEmpty;
   }
 
@@ -840,19 +844,28 @@
   }
 
   function listStoredMonths(prefix, line) {
-    const matchPrefix = `${prefix}_${line}_`;
-    const months = [];
+    const rawCanon = line ? (canonicalLineName(line) || line) : '';
+    const variants = rawCanon ? [rawCanon, rawCanon.replace(/\s+/g, '_'), rawCanon.replace(/_/g, ' ')] : [''];
+    const monthsMap = new Map();
     const allKeys = safeListKeys();
-    for (let i = 0; i < allKeys.length; i++) {
-      const k = allKeys[i];
-      if (k && k.startsWith(matchPrefix)) {
-        const rest = k.slice(matchPrefix.length);
-        const m = rest.match(/^(\d{4})_(\d{2})$/);
-        if (m) {
-          months.push({ year: Number(m[1]), month: Number(m[2]) });
+
+    variants.forEach(canon => {
+      const matchPrefix = canon ? `${prefix}_${canon.replace(/\s+/g, '_')}_` : `${prefix}_`;
+      for (let i = 0; i < allKeys.length; i++) {
+        const k = allKeys[i];
+        if (k && k.startsWith(matchPrefix)) {
+          const rest = k.slice(matchPrefix.length);
+          const m = rest.match(/^(\d{4})_(\d{2})$/);
+          if (m) {
+            const y = Number(m[1]);
+            const mo = Number(m[2]);
+            monthsMap.set(`${y}_${mo}`, { year: y, month: mo });
+          }
         }
       }
-    }
+    });
+
+    const months = Array.from(monthsMap.values());
     months.sort((a, b) => (a.year - b.year) || (a.month - b.month));
     return months;
   }
@@ -1457,7 +1470,24 @@
     }
   }
 
+  let _gsheetPostQueue = Promise.resolve();
+
   async function gsheetPost(target, payload, fallbackUrl) {
+    return new Promise((resolve) => {
+      _gsheetPostQueue = _gsheetPostQueue.then(async () => {
+        try {
+          const res = await _executeGsheetPost(target, payload, fallbackUrl);
+          resolve(res);
+        } catch (err) {
+          resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      }).catch((err) => {
+        resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      });
+    });
+  }
+
+  async function _executeGsheetPost(target, payload, fallbackUrl) {
     // 1. Primary path when Express backend is present (skipped on static hosting)
     if (hasApiBackend()) {
       try {
@@ -2317,22 +2347,25 @@
     const absParsed = absRes ? parseAttendanceResponse(absRes, reqY, reqM) : { parsed: {}, activeNiks: [], totalEntries: 0 };
     const achParsed = achRes ? parseAchievementResponse(achRes, reqY, reqM) : { parsed: { OUTPUT: {}, WOS: {}, DOWNTIME: {} }, activeNiks: [], totalEntries: 0 };
 
+    const finalY = absParsed.year || achParsed.year || reqY;
+    const finalM = absParsed.month || achParsed.month || reqM;
+
     const validAbs = Boolean(absRes && (absRes.status === 'success' || absRes.data || absRes.attendance || absParsed.totalEntries > 0));
     const validAch = Boolean(achRes && (achRes.success || achRes.achievements || achRes.data || achParsed.totalEntries > 0));
 
-    let nextAttStore = loadMonthStore('attendance', canon, reqY, reqM, () => ({}));
+    let nextAttStore = loadMonthStore('attendance', canon, finalY, finalM, () => ({}));
     if (needAbs && validAbs) {
-      safeRemoveItem(monthKey('attendance', canon, reqY, reqM));
-      nextAttStore = replaceAttendanceStoreFromGsheets(canon, reqY, reqM, absParsed.parsed);
+      safeRemoveItem(monthKey('attendance', canon, finalY, finalM));
+      nextAttStore = replaceAttendanceStoreFromGsheets(canon, finalY, finalM, absParsed.parsed);
     }
 
-    let nextAchStore = loadMonthStore('achievements', canon, reqY, reqM, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
+    let nextAchStore = loadMonthStore('achievements', canon, finalY, finalM, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
     if (needAch && validAch) {
-      safeRemoveItem(monthKey('achievements', canon, reqY, reqM));
-      nextAchStore = replaceAchievementStoreFromGsheets(canon, reqY, reqM, achParsed.parsed);
+      safeRemoveItem(monthKey('achievements', canon, finalY, finalM));
+      nextAchStore = replaceAchievementStoreFromGsheets(canon, finalY, finalM, achParsed.parsed);
     }
 
-    setActiveGsheetMonth(canon, reqY, reqM);
+    setActiveGsheetMonth(canon, finalY, finalM);
 
     const safeMaster = Array.isArray(masterList) ? masterList : [];
     const lineRoster = safeMaster.length > 0
@@ -2345,8 +2378,8 @@
     return {
       ok: true,
       line: canon,
-      year: reqY,
-      month: reqM,
+      year: finalY,
+      month: finalM,
       masterCount: safeMaster.length,
       masterPool: safeMaster,
       absEntries: absParsed.totalEntries,
