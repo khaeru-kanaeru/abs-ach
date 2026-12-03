@@ -546,6 +546,8 @@
         } else {
           setSyncNote(`Master GSheets termuat (${allMps.length} MP)`, false);
         }
+        // Background-sync all remaining active lines in the current filter & date range so directory % and Export Semua are complete
+        ensureSelectedMpRangeSynced(false);
         if (showToastMsg) C.showToast(`Database GSheets berhasil dimuat (${allMps.length} MP).`);
       }
     } catch (_e) {
@@ -1301,11 +1303,16 @@
     );
   }
 
-  function exportAllSummaryExcel() {
+  async function exportAllSummaryExcel() {
     const mps = getFilteredMps();
     if (mps.length === 0) return C.showToast('Tidak ada data MP untuk diexport.');
     const startIso = document.getElementById('dtStartDate').value;
     const endIso = document.getElementById('dtEndDate').value;
+
+    const linesToSync = [...new Set(mps.map(m => C.resolveMpCanonicalLine(m) || m.line).filter(Boolean))];
+    for (const ln of linesToSync) {
+      await pullLineRangeDataFromGsheets(ln, startIso, endIso, false);
+    }
 
     let html = `<table><thead><tr>
       <th>No</th><th>NIK</th><th>Nama</th><th>Line</th><th>Section</th><th>Shift</th>
@@ -1345,14 +1352,37 @@
   }
 
   function ensureSelectedMpRangeSynced(allowAutoDiscover) {
-    const sel = getSelectedMp();
-    if (!sel || !sel.line) return;
     const startIso = document.getElementById('dtStartDate').value;
     const endIso = document.getElementById('dtEndDate').value;
-    pullLineRangeDataFromGsheets(sel.line, startIso, endIso, Boolean(allowAutoDiscover)).then(() => {
-      renderDirectory();
-      renderDetailPanel();
+    const sel = getSelectedMp();
+    const lineFilterVal = document.getElementById('dtLineFilter').value;
+
+    const targetLines = [];
+    if (sel && sel.line) {
+      targetLines.push(C.resolveMpCanonicalLine(sel) || sel.line);
+    }
+    const extraLines = lineFilterVal === 'ALL' ? C.ALL_LINES : [lineFilterVal];
+    extraLines.forEach(l => {
+      const canon = C.canonicalLineName(l) || l;
+      if (canon && !targetLines.includes(canon)) targetLines.push(canon);
     });
+
+    if (targetLines.length === 0) return;
+
+    (async () => {
+      for (let i = 0; i < targetLines.length; i++) {
+        const ln = targetLines[i];
+        await pullLineRangeDataFromGsheets(ln, startIso, endIso, i === 0 && Boolean(allowAutoDiscover));
+        if (i === 0) {
+          renderDirectory();
+          renderDetailPanel();
+        }
+      }
+      if (targetLines.length > 1) {
+        renderDirectory();
+        renderDetailPanel();
+      }
+    })();
   }
 
   function validateDateRangeInputs(changedEl) {
@@ -1471,9 +1501,10 @@
         document.getElementById('dtShiftFilter').value = 'ALL';
         const searchEl = document.getElementById('dtMpSearch');
         if (searchEl) searchEl.value = '';
-        populateSections();
-        renderDirectoryList();
+        populateSectionDropdown();
+        renderDirectory();
         renderDetailPanel();
+        ensureSelectedMpRangeSynced(false);
       });
     }
     document.getElementById('btnSeedDemoDossier').addEventListener('click', () => {

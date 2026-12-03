@@ -1405,7 +1405,7 @@
 
   async function gsheetGet(target, params, fallbackUrl, options) {
     const mergedParams = { ...(params || {}) };
-    if (options && options.force && !mergedParams._cb) {
+    if (!mergedParams._cb) {
       mergedParams._cb = String(Date.now());
     }
     const qs = new URLSearchParams();
@@ -1457,7 +1457,7 @@
     Object.entries(mergedParams).forEach(([k, v]) => {
       if (v !== undefined && v !== null && v !== '') directUrl.searchParams.set(k, String(v));
     });
-    const directResp = await fetch(directUrl.toString(), { method: 'GET', redirect: 'follow' });
+    const directResp = await fetch(directUrl.toString(), { method: 'GET', redirect: 'follow', cache: 'no-store' });
     const text = await directResp.text();
     if (String(text || '').trimStart().startsWith('<')) {
       throw createHtmlResponseError();
@@ -1471,8 +1471,11 @@
   }
 
   let _gsheetPostQueue = Promise.resolve();
+  let _gsheetPostInFlightCount = 0;
+  let _lastGsheetWriteFinishedAt = 0;
 
   async function gsheetPost(target, payload, fallbackUrl) {
+    _gsheetPostInFlightCount++;
     return new Promise((resolve) => {
       _gsheetPostQueue = _gsheetPostQueue.then(async () => {
         try {
@@ -1480,14 +1483,25 @@
           resolve(res);
         } catch (err) {
           resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        } finally {
+          _gsheetPostInFlightCount = Math.max(0, _gsheetPostInFlightCount - 1);
+          _lastGsheetWriteFinishedAt = Date.now();
         }
       }).catch((err) => {
+        _gsheetPostInFlightCount = Math.max(0, _gsheetPostInFlightCount - 1);
+        _lastGsheetWriteFinishedAt = Date.now();
         resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
       });
     });
   }
 
   async function _executeGsheetPost(target, payload, fallbackUrl) {
+    const cleanPayload = { ...(payload || {}) };
+    delete cleanPayload.altAction;
+    if (cleanPayload.year !== undefined) cleanPayload.year = Number(cleanPayload.year);
+    if (cleanPayload.month !== undefined) cleanPayload.month = Number(cleanPayload.month);
+    if (cleanPayload.day !== undefined) cleanPayload.day = Number(cleanPayload.day);
+
     // 1. Primary path when Express backend is present (skipped on static hosting)
     if (hasApiBackend()) {
       try {
@@ -1495,7 +1509,7 @@
           method: 'POST',
           redirect: 'follow',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload || {})
+          body: JSON.stringify(cleanPayload)
         });
         if (resp.status === 404 || resp.status === 405) {
           _apiBackendAvailable = false;
@@ -1509,8 +1523,23 @@
             if (parsedJson && parsedJson.htmlError) {
               return { ok: false, htmlError: true, error: parsedJson.error || createHtmlResponseError().message };
             }
+            if (parsedJson && (parsedJson.ok === false || parsedJson.success === false || parsedJson.status === 'error')) {
+              return {
+                ok: false,
+                error: parsedJson.error || parsedJson.message || (parsedJson.data && (parsedJson.data.message || parsedJson.data.error)) || 'Gagal menyimpan ke Google Sheets.',
+                data: parsedJson.data || parsedJson
+              };
+            }
             if (resp.ok) {
-              return { ok: true, data: parsedJson || {} };
+              const inner = (parsedJson && parsedJson.data && typeof parsedJson.data === 'object') ? parsedJson.data : parsedJson;
+              if (inner && (inner.success === false || inner.status === 'error')) {
+                return {
+                  ok: false,
+                  error: inner.message || inner.error || 'Gagal menyimpan ke Google Sheets.',
+                  data: inner
+                };
+              }
+              return { ok: true, data: inner || {} };
             }
             if (parsedJson && parsedJson.error) {
               return { ok: false, error: parsedJson.error };
@@ -1529,7 +1558,7 @@
         method: 'POST',
         redirect: 'follow',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload || {})
+        body: JSON.stringify(cleanPayload)
       });
       const text = await r.text();
       if (String(text || '').trimStart().startsWith('<')) {
@@ -1543,7 +1572,7 @@
       let data = {};
       try { data = JSON.parse(text); } catch (_e) { data = { raw: text.slice(0, 300) }; }
       if (data && (data.success === false || data.status === 'error')) {
-        return { ok: false, error: data.message || data.error || 'Gagal menyimpan ke Google Sheets.' };
+        return { ok: false, error: data.message || data.error || 'Gagal menyimpan ke Google Sheets.', data };
       }
       return { ok: true, data };
     } catch (_e1) {
@@ -1553,7 +1582,7 @@
           mode: 'no-cors',
           redirect: 'follow',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify(payload || {})
+          body: JSON.stringify(cleanPayload)
         });
         return { ok: true, opaque: true };
       } catch (e2) {
@@ -1809,6 +1838,43 @@
     const canon = canonicalLineName(line) || line;
     const prev = loadMonthStore('achievements', canon, year, month, () => ({ OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: {} }));
     const next = { OUTPUT: {}, WOS: {}, DOWNTIME: {}, STATUS: (prev && prev.STATUS) || {} };
+    if (canon === 'WIRE COLLECT') {
+      if (parsed && parsed.OUTPUT) {
+        const roster = loadAchievementLineRoster(canon);
+        const shiftByNik = new Map();
+        roster.forEach(mp => {
+          const u = String(mp.nik || '').toUpperCase().trim();
+          shiftByNik.set(u, mp.shift || '');
+          const su = normalizeNikKey(u).toUpperCase();
+          if (su) shiftByNik.set(su, mp.shift || '');
+        });
+        Object.keys(parsed.OUTPUT).forEach(rawKey => {
+          const upper = String(rawKey || '').toUpperCase().trim();
+          let targetKey = null;
+          if (upper === 'WC_SHIFT_A' || upper.includes('SHIFT A')) targetKey = 'WC_SHIFT_A';
+          else if (upper === 'WC_SHIFT_B' || upper.includes('SHIFT B')) targetKey = 'WC_SHIFT_B';
+          else {
+            const mpShift = (shiftByNik.get(upper) || shiftByNik.get(normalizeNikKey(upper).toUpperCase()) || '').toUpperCase();
+            if (mpShift.includes('SHIFT A')) targetKey = 'WC_SHIFT_A';
+            else if (mpShift.includes('SHIFT B')) targetKey = 'WC_SHIFT_B';
+          }
+          if (!targetKey) return;
+          if (!next.OUTPUT[targetKey]) next.OUTPUT[targetKey] = {};
+          Object.keys(parsed.OUTPUT[rawKey]).forEach(day => {
+            const val = Number(parsed.OUTPUT[rawKey][day]);
+            if (Number.isFinite(val)) {
+              if (upper === 'WC_SHIFT_A' || upper === 'WC_SHIFT_B' || upper.includes('SHIFT ')) {
+                next.OUTPUT[targetKey][day] = val;
+              } else {
+                next.OUTPUT[targetKey][day] = (Number(next.OUTPUT[targetKey][day]) || 0) + val;
+              }
+            }
+          });
+        });
+      }
+      saveMonthStore('achievements', canon, year, month, next);
+      return next;
+    }
     ['OUTPUT', 'WOS', 'DOWNTIME'].forEach(metric => {
       if (!parsed || !parsed[metric]) return;
       Object.keys(parsed[metric]).forEach(rawNik => {
@@ -2392,6 +2458,131 @@
     };
   }
 
+  const _syncedLineMonthsSession = new Set();
+
+  /**
+   * Ensures that Master Manpower and all requested (lines x year/month) Attendance + Achievement
+   * tabs are fetched from Google Sheets and cached into sessionStorage.
+   * Used by Resume Laporan, Dossier Terpadu, and multi-month views.
+   */
+  async function ensureLineMonthsFromGsheets(lines, yearMonths, options) {
+    const opts = options || {};
+    const force = Boolean(opts.force);
+    const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+    const targetLines = (Array.isArray(lines) && lines.length > 0 ? lines : ALL_LINES)
+      .map(l => canonicalLineName(l) || l)
+      .filter(Boolean);
+
+    const ymList = [];
+    const seenYm = new Set();
+    (Array.isArray(yearMonths) ? yearMonths : []).forEach(item => {
+      const y = Number(item && item.year);
+      const m = Number(item && item.month);
+      if (y >= 2020 && m >= 1 && m <= 12) {
+        const k = `${y}_${pad2(m)}`;
+        if (!seenYm.has(k)) {
+          seenYm.add(k);
+          ymList.push({ year: y, month: m, key: k });
+        }
+      }
+    });
+
+    if (ymList.length === 0) {
+      const now = new Date();
+      const active = getActiveGsheetMonth(targetLines[0]) || { year: now.getFullYear(), month: now.getMonth() + 1 };
+      ymList.push({ year: active.year, month: active.month, key: `${active.year}_${pad2(active.month)}` });
+    }
+
+    let master = getMasterPool();
+    if (force || !hasRealManpower(master)) {
+      try {
+        if (onProgress) onProgress({ phase: 'master', message: 'Menarik Master Database MP dari Google Sheets...' });
+        const pulled = await fetchMasterManpowerFromGsheets({ force: true });
+        if (Array.isArray(pulled) && pulled.length > 0) {
+          master = pulled;
+          reconcileAllLineRostersFromMaster(master);
+        }
+      } catch (_e) { /* keep existing master */ }
+    }
+
+    const jobs = [];
+    targetLines.forEach(line => {
+      ymList.forEach(ym => {
+        const cacheKey = `${line}__${ym.year}_${pad2(ym.month)}`;
+        const hasLocal = hasNonEmptyMonthData('attendance', line, ym.year, ym.month) ||
+                         hasNonEmptyMonthData('achievements', line, ym.year, ym.month);
+        if (force || (!_syncedLineMonthsSession.has(cacheKey) && !hasLocal)) {
+          jobs.push({ line, year: ym.year, month: ym.month, cacheKey });
+        }
+      });
+    });
+
+    if (jobs.length === 0) {
+      return { ok: true, fetchedJobs: 0, masterCount: master.length };
+    }
+
+    let completed = 0;
+    let totalAbs = 0;
+    let totalAch = 0;
+
+    async function runJob(job) {
+      const [absRes, achRes] = await Promise.all([
+        gsheetGet('abs', { action: 'getAttendance', year: job.year, month: job.month, line: job.line }, DEFAULT_GSHEET_ABS_URL, { force })
+          .catch(() => null),
+        gsheetGet('ach', { action: 'getAchievements', year: job.year, month: job.month, line: job.line }, DEFAULT_GSHEET_ACH_URL, { force })
+          .catch(() => null)
+      ]);
+
+      const absP = parseAttendanceResponse(absRes, job.year, job.month);
+      const achP = parseAchievementResponse(achRes, job.year, job.month);
+
+      if (absRes && (absP.totalEntries > 0 || absRes.status === 'success' || absRes.data || absRes.attendance)) {
+        replaceAttendanceStoreFromGsheets(job.line, job.year, job.month, absP.parsed);
+      }
+      if (achRes && (achP.totalEntries > 0 || achRes.success || achRes.achievements || achRes.data)) {
+        replaceAchievementStoreFromGsheets(job.line, job.year, job.month, achP.parsed);
+      }
+
+      if (absP.totalEntries > 0 || achP.totalEntries > 0) {
+        setActiveGsheetMonth(job.line, job.year, job.month);
+      }
+      if (master.length > 0 && (absP.activeNiks.length > 0 || achP.activeNiks.length > 0)) {
+        reconcileLineRosterWithMaster(job.line, master, absP.activeNiks, { directOnly: false });
+        reconcileLineRosterWithMaster(job.line, master, achP.activeNiks, { directOnly: true });
+      }
+
+      _syncedLineMonthsSession.add(job.cacheKey);
+      totalAbs += absP.totalEntries;
+      totalAch += achP.totalEntries;
+      completed++;
+      if (onProgress) {
+        onProgress({
+          phase: 'month',
+          completed,
+          total: jobs.length,
+          line: job.line,
+          year: job.year,
+          month: job.month,
+          message: `Menarik GSheets (${completed}/${jobs.length}): ${job.line} · ${MONTH_SHORT[job.month - 1]} ${job.year}`
+        });
+      }
+    }
+
+    // Run 3 jobs concurrently to keep Google Apps Script fast and responsive
+    for (let i = 0; i < jobs.length; i += 3) {
+      const batch = jobs.slice(i, i + 3);
+      await Promise.all(batch.map(runJob));
+    }
+
+    return {
+      ok: true,
+      fetchedJobs: jobs.length,
+      masterCount: master.length,
+      totalAbs,
+      totalAch
+    };
+  }
+
   /* ================= TRANSFER LOG & NON-DESTRUCTIVE MIGRATION ================= */
   function loadTransferLog() {
     try {
@@ -2938,6 +3129,7 @@
 
     async function runPollCycle(force) {
       if (ctrl.stopped || ctrl.running) return;
+      if (_gsheetPostInFlightCount > 0 || (Date.now() - _lastGsheetWriteFinishedAt < 10000)) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
@@ -3947,6 +4139,7 @@
     reconcileAllLineRostersFromMaster,
     syncAllLinesFromGsheets,
     forceRefreshLineFromGsheets,
+    ensureLineMonthsFromGsheets,
     loadTransferLog,
     recordTransfer,
     getMpTransfers,

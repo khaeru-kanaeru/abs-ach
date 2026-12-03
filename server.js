@@ -193,7 +193,15 @@ app.post('/api/gsheet-proxy', async (req, res) => {
     }
 
     try {
-      return res.json(JSON.parse(text));
+      const parsed = JSON.parse(text);
+      if (parsed && (parsed.success === false || parsed.status === 'error')) {
+        return res.status(200).json({
+          ok: false,
+          error: parsed.message || parsed.error || 'Gagal menyimpan ke Google Sheets.',
+          data: parsed
+        });
+      }
+      return res.json({ ok: true, data: parsed });
     } catch (_e) {
       return res.json({ ok: true, raw: text.slice(0, 500) });
     }
@@ -1028,6 +1036,11 @@ app.use('/assets', express.static(path.join(__dirname, 'assets'), noCacheStaticO
 app.use('/abs', express.static(path.join(__dirname, 'abs'), noCacheStaticOpts));
 app.use('/ach', express.static(path.join(__dirname, 'ach'), noCacheStaticOpts));
 app.use('/adm', express.static(path.join(__dirname, 'adm'), noCacheStaticOpts));
+
+app.get('/config.js', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(__dirname, 'config.js'));
+});
 
 app.get(['/', '/index.html'], (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

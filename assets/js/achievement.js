@@ -1295,22 +1295,61 @@
   }
 
   function postAchievementBatch(y, m, d, _shiftLabel, records) {
-    if (records.length === 0) return;
-    C.gsheetPost('ach', {
+    if (records.length === 0) return Promise.resolve({ ok: true });
+    return C.gsheetPost('ach', {
       action: 'saveBatchAchievements',
       altAction: 'saveAchievements',
       line: ACTIVE_LINE,
-      year: y,
-      month: m,
-      day: d,
+      year: Number(y),
+      month: Number(m),
+      day: Number(d),
       records
     }, SCRIPT_URL)
       .then(res => {
-        if (res && res.ok === false && res.htmlError) {
-          C.showToast(res.error);
+        if (res && res.ok === false) {
+          C.showToast(res.error || 'Gagal menyimpan achievement ke Google Sheets. Periksa koneksi.');
         }
+        return res;
       })
-      .catch(() => { /* saved in session */ });
+      .catch(() => ({ ok: false }));
+  }
+
+  const fetchedAchievementMonths = new Set();
+
+  function getMonthsInDateRange(startDate, endDate) {
+    const list = [];
+    if (!startDate || !endDate || endDate < startDate) return list;
+    const seen = new Set();
+    const cur = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
+    const last = new Date(endDate.getFullYear(), endDate.getMonth(), 1);
+    let safety = 0;
+    while (cur <= last && safety < 24) {
+      const y = cur.getFullYear();
+      const m = cur.getMonth() + 1;
+      const k = getMonthKey(y, m);
+      if (!seen.has(k)) {
+        seen.add(k);
+        list.push({ year: y, month: m, key: k });
+      }
+      cur.setMonth(cur.getMonth() + 1);
+      safety++;
+    }
+    return list;
+  }
+
+  function ensureAchievementMonthsLoaded(monthsList, onLoaded) {
+    const missing = (monthsList || []).filter(ym => !fetchedAchievementMonths.has(ym.key) || !syncedAttMonths.has(ym.key));
+    if (missing.length === 0) return;
+    missing.forEach(ym => {
+      fetchedAchievementMonths.add(ym.key);
+      syncedAttMonths.add(ym.key);
+    });
+    Promise.all(missing.map(ym => Promise.all([
+      fetchAchievementsFromGoogleSheets(ym.year, ym.month, true, false),
+      syncGatekeeperAttendanceMonth(ym.year, ym.month)
+    ]))).then(() => {
+      if (typeof onLoaded === 'function') onLoaded();
+    });
   }
 
   function loadDemoData() {
@@ -1346,13 +1385,21 @@
         e.stopPropagation();
         currentYear = pickerYear;
         currentMonth = m;
+        C.setActiveGsheetMonth(ACTIVE_LINE, currentYear, currentMonth);
         updateMonthPickerLabel();
+        const daysInSel = new Date(currentYear, currentMonth, 0).getDate();
+        const ds = document.getElementById('dossierStartDate');
+        const de = document.getElementById('dossierEndDate');
+        if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
+        if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInSel)}`;
         document.getElementById('monthPickerPopover').classList.add('hidden');
         notifyParent({ type: 'monthChanged', module: 'ach', year: currentYear, month: currentMonth });
         pendingGridEntrance = true;
         renderTable();
         if (activeView === 'charts') renderDashboardCharts();
-        fetchAchievementsFromGoogleSheets(currentYear, currentMonth);
+        if (activeView === 'dossier') renderDossierTable();
+        fetchedAchievementMonths.add(getMonthKey(currentYear, currentMonth));
+        fetchAchievementsFromGoogleSheets(currentYear, currentMonth, false, false);
         syncGatekeeperAttendanceMonth(currentYear, currentMonth);
       });
       container.appendChild(btn);
@@ -2124,6 +2171,8 @@
     if (!dateVal) return;
     const [y, m, d] = dateVal.split('-').map(Number);
     const attMap = C.loadMonthStore('attendance', ACTIVE_LINE, y, m, () => ({}));
+    const shiftLabel = inputModeType === 'CC' ? 'CC' : document.getElementById('modalShift').value;
+    const gsheetEntries = [];
 
     let hadirCount = 0;
     const sels = document.querySelectorAll('#quickAttTableWrap .quick-att-sel');
@@ -2135,22 +2184,57 @@
       else {
         attMap[nik][d] = val;
         if (val === 'H') hadirCount++;
+        const mp = findMpByNik(lineManpowerList, nik) || findMpByNik(masterManpowerPool, nik);
+        gsheetEntries.push({
+          nik,
+          name: (mp && mp.name) || '',
+          shift: (mp && mp.shift) || shiftLabel || '',
+          section: (mp && mp.section) || '-',
+          value: val
+        });
       }
     });
 
     if (inputModeType === 'CC') {
       const ccSet = new Set(Array.from(sels).map(s => s.dataset.nik));
+      const ccNormSet = new Set(Array.from(sels).map(s => C.normalizeNikKey(s.dataset.nik)));
       lineManpowerList.forEach(mp => {
-        if (!ccSet.has(mp.nik)) {
+        if (!ccSet.has(mp.nik) && !ccNormSet.has(C.normalizeNikKey(mp.nik))) {
           if (!attMap[mp.nik]) attMap[mp.nik] = {};
           attMap[mp.nik][d] = 'LIBUR';
+          gsheetEntries.push({
+            nik: mp.nik,
+            name: mp.name || '',
+            shift: mp.shift || 'CC',
+            section: mp.section || '-',
+            value: 'LIBUR'
+          });
         }
       });
     }
 
     C.saveMonthStore('attendance', ACTIVE_LINE, y, m, attMap);
-    C.saveAttendanceMeta(ACTIVE_LINE, y, m, d, { mode: inputModeType });
+    C.saveAttendanceMeta(ACTIVE_LINE, y, m, d, { mode: inputModeType, shift: shiftLabel });
     syncedAttMonths.add(getMonthKey(y, m));
+
+    if (gsheetEntries.length > 0) {
+      C.gsheetPost('abs', {
+        action: 'saveBatchAttendance',
+        altAction: 'saveAttendance',
+        line: ACTIVE_LINE,
+        year: Number(y),
+        month: Number(m),
+        day: Number(d),
+        entries: gsheetEntries
+      }, C.DEFAULT_GSHEET_ABS_URL)
+        .then(res => {
+          if (res && res.ok === false) {
+            C.showToast(res.error || 'Gagal menyimpan absensi ke Google Sheets.');
+          }
+        })
+        .catch(() => {});
+    }
+
     notifyParent({
       type: 'attendanceUpdated',
       sourceModule: 'ach',
@@ -2217,6 +2301,14 @@
 
     if (!syncedAttMonths.has(getMonthKey(y, m))) {
       syncGatekeeperAttendanceMonth(y, m);
+    }
+    const modalAchMk = getMonthKey(y, m);
+    if (!fetchedAchievementMonths.has(modalAchMk)) {
+      fetchedAchievementMonths.add(modalAchMk);
+      fetchAchievementsFromGoogleSheets(y, m, true, false).then(() => {
+        const inputModal = document.getElementById('inputModal');
+        if (inputModal && !inputModal.classList.contains('hidden')) renderModalMpList();
+      });
     }
     const rawList = getModalTargetMps();
     if (rawList.length === 0) {
@@ -2437,6 +2529,20 @@
       wrap.innerHTML = `<div class="empty-state"><div class="empty-state-desc">Pilih rentang tanggal yang valid (maks. 31 hari).</div></div>`;
       return;
     }
+
+    const bulkMonths = [];
+    const seenBulkM = new Set();
+    dates.forEach(dt => {
+      const mk = getMonthKey(dt.y, dt.m);
+      if (!seenBulkM.has(mk)) {
+        seenBulkM.add(mk);
+        bulkMonths.push({ year: dt.y, month: dt.m, key: mk });
+      }
+    });
+    ensureAchievementMonthsLoaded(bulkMonths, () => {
+      const bulkEl = document.getElementById('bulkEditModal');
+      if (bulkEl && !bulkEl.classList.contains('hidden')) renderBulkEditTable();
+    });
 
     const mps = IS_WIRE_COLLECT
       ? WC_SHIFT_ROWS.filter(row => {
@@ -2706,6 +2812,10 @@
     const endDate = C.parseFlexibleDate(endVal);
     if (!startDate || !endDate || endDate < startDate) return;
 
+    ensureAchievementMonthsLoaded(getMonthsInDateRange(startDate, endDate), () => {
+      if (activeView === 'dossier') renderDossierTable();
+    });
+
     const totalCalDays = Math.floor((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
     const weeks = Math.max(1, totalCalDays / 7);
     const months = Math.max(1, totalCalDays / 30);
@@ -2814,6 +2924,11 @@
     const startDate = C.parseFlexibleDate(startVal);
     const endDate = C.parseFlexibleDate(endVal);
     if (!startDate || !endDate || endDate < startDate) return;
+
+    ensureAchievementMonthsLoaded(getMonthsInDateRange(startDate, endDate), () => {
+      const indEl = document.getElementById('mpDossierModal');
+      if (indEl && !indEl.classList.contains('hidden') && activeDossierMp) renderIndividualDossierContent();
+    });
 
     const r = collectMpAchievementRange(activeDossierMp, startDate, endDate);
     const totalDays = Math.floor((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
@@ -3429,6 +3544,26 @@
         if (bulkModal && !bulkModal.classList.contains('hidden')) renderBulkEditTable();
         const inputModal = document.getElementById('inputModal');
         if (inputModal && !inputModal.classList.contains('hidden')) renderModalMpList();
+      } else if (msg.type === 'syncMonthFromParent' && msg.year && msg.month) {
+        const nextY = Number(msg.year);
+        const nextM = Number(msg.month);
+        if (nextY !== currentYear || nextM !== currentMonth) {
+          currentYear = nextY;
+          currentMonth = nextM;
+          pickerYear = currentYear;
+          updateMonthPickerLabel();
+          const daysInSel = new Date(currentYear, currentMonth, 0).getDate();
+          const ds = document.getElementById('dossierStartDate');
+          const de = document.getElementById('dossierEndDate');
+          if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
+          if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInSel)}`;
+          renderTable();
+          if (activeView === 'charts') renderDashboardCharts();
+          if (activeView === 'dossier') renderDossierTable();
+          fetchedAchievementMonths.add(getMonthKey(currentYear, currentMonth));
+          fetchAchievementsFromGoogleSheets(currentYear, currentMonth, true, false);
+          syncGatekeeperAttendanceMonth(currentYear, currentMonth);
+        }
       } else if (msg.type === 'cloudDataUpdated') {
         if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
           C.saveMasterPool(msg.masterPool);

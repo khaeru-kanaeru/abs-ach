@@ -898,22 +898,56 @@
   }
 
   function postAttendanceBatch(y, m, d, _shiftLabel, records) {
-    if (records.length === 0) return;
-    C.gsheetPost('abs', {
+    if (records.length === 0) return Promise.resolve({ ok: true });
+    return C.gsheetPost('abs', {
       action: 'saveBatchAttendance',
       altAction: 'saveAttendance',
       line: ACTIVE_LINE,
-      year: y,
-      month: m,
-      day: d,
+      year: Number(y),
+      month: Number(m),
+      day: Number(d),
       entries: records
     }, SCRIPT_URL)
       .then(res => {
-        if (res && res.ok === false && res.htmlError) {
-          C.showToast(res.error);
+        if (res && res.ok === false) {
+          C.showToast(res.error || 'Gagal menyimpan absensi ke Google Sheets. Periksa koneksi.');
         }
+        return res;
       })
-      .catch(() => { /* saved in session */ });
+      .catch(() => ({ ok: false }));
+  }
+
+  const fetchedAttendanceMonths = new Set();
+
+  function getMonthsInDateRange(startDate, endDate) {
+    const list = [];
+    if (!startDate || !endDate || endDate < startDate) return list;
+    const seen = new Set();
+    const cur = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
+    const last = new Date(endDate.getFullYear(), endDate.getMonth(), 1);
+    let safety = 0;
+    while (cur <= last && safety < 24) {
+      const y = cur.getFullYear();
+      const m = cur.getMonth() + 1;
+      const k = getMonthKey(y, m);
+      if (!seen.has(k)) {
+        seen.add(k);
+        list.push({ year: y, month: m, key: k });
+      }
+      cur.setMonth(cur.getMonth() + 1);
+      safety++;
+    }
+    return list;
+  }
+
+  function ensureAttendanceMonthsLoaded(monthsList, onLoaded) {
+    const missing = (monthsList || []).filter(ym => !fetchedAttendanceMonths.has(ym.key));
+    if (missing.length === 0) return;
+    missing.forEach(ym => fetchedAttendanceMonths.add(ym.key));
+    Promise.all(missing.map(ym => fetchAttendanceFromGoogleSheets(ym.year, ym.month, true, false)))
+      .then(() => {
+        if (typeof onLoaded === 'function') onLoaded();
+      });
   }
 
   function loadDemoData() {
@@ -946,13 +980,21 @@
         e.stopPropagation();
         currentYear = pickerYear;
         currentMonth = m;
+        C.setActiveGsheetMonth(ACTIVE_LINE, currentYear, currentMonth);
         updateMonthPickerLabel();
+        const daysInSel = new Date(currentYear, currentMonth, 0).getDate();
+        const ds = document.getElementById('dossierStartDate');
+        const de = document.getElementById('dossierEndDate');
+        if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
+        if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInSel)}`;
         document.getElementById('monthPickerPopover').classList.add('hidden');
         notifyParent({ type: 'monthChanged', module: 'abs', year: currentYear, month: currentMonth });
         pendingGridEntrance = true;
         renderTable();
         if (activeView === 'charts') renderDashboardCharts();
-        fetchAttendanceFromGoogleSheets(currentYear, currentMonth);
+        if (activeView === 'dossier') renderDossierTable();
+        fetchedAttendanceMonths.add(getMonthKey(currentYear, currentMonth));
+        fetchAttendanceFromGoogleSheets(currentYear, currentMonth, false, false);
       });
       container.appendChild(btn);
     });
@@ -1303,6 +1345,14 @@
     }
 
     const [y, m, d] = dateVal.split('-').map(Number);
+    const modalMk = getMonthKey(y, m);
+    if (!fetchedAttendanceMonths.has(modalMk)) {
+      fetchedAttendanceMonths.add(modalMk);
+      fetchAttendanceFromGoogleSheets(y, m, true, false).then(() => {
+        const modalEl = document.getElementById('attendanceModal');
+        if (modalEl && !modalEl.classList.contains('hidden')) renderModalMpList();
+      });
+    }
     const list = getModalTargetMps();
     countLabel.textContent = `${list.length} Manpower`;
 
@@ -1606,6 +1656,20 @@
       return;
     }
 
+    const bulkMonths = [];
+    const seenBulkM = new Set();
+    dates.forEach(dt => {
+      const mk = getMonthKey(dt.y, dt.m);
+      if (!seenBulkM.has(mk)) {
+        seenBulkM.add(mk);
+        bulkMonths.push({ year: dt.y, month: dt.m, key: mk });
+      }
+    });
+    ensureAttendanceMonthsLoaded(bulkMonths, () => {
+      const bulkEl = document.getElementById('bulkEditModal');
+      if (bulkEl && !bulkEl.classList.contains('hidden')) renderBulkEditTable();
+    });
+
     const mps = lineManpowerList.filter(mp => {
       if (!C.matchesShiftFilter(mp.shift, shiftVal)) return false;
       if (secVal !== 'ALL' && (mp.section || '-') !== secVal) return false;
@@ -1855,6 +1919,10 @@
     const endDate = C.parseFlexibleDate(endVal);
     if (!startDate || !endDate || endDate < startDate) return;
 
+    ensureAttendanceMonthsLoaded(getMonthsInDateRange(startDate, endDate), () => {
+      if (activeView === 'dossier') renderDossierTable();
+    });
+
     const totalCalDays = Math.floor((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
     const weeks = Math.max(1, totalCalDays / 7);
     const months = Math.max(1, totalCalDays / 30);
@@ -1959,6 +2027,11 @@
     const startDate = C.parseFlexibleDate(startVal);
     const endDate = C.parseFlexibleDate(endVal);
     if (!startDate || !endDate || endDate < startDate) return;
+
+    ensureAttendanceMonthsLoaded(getMonthsInDateRange(startDate, endDate), () => {
+      const indEl = document.getElementById('mpDossierModal');
+      if (indEl && !indEl.classList.contains('hidden') && activeDossierMp) renderIndividualDossierContent();
+    });
 
     const r = collectMpAttendanceRange(activeDossierMp, startDate, endDate);
     const totalDays = Math.floor((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
@@ -2563,6 +2636,25 @@
         refreshTodayBtn();
         if (activeView === 'charts') renderDashboardCharts();
         if (activeView === 'dossier') renderDossierTable();
+      } else if (msg.type === 'syncMonthFromParent' && msg.year && msg.month) {
+        const nextY = Number(msg.year);
+        const nextM = Number(msg.month);
+        if (nextY !== currentYear || nextM !== currentMonth) {
+          currentYear = nextY;
+          currentMonth = nextM;
+          pickerYear = currentYear;
+          updateMonthPickerLabel();
+          const daysInSel = new Date(currentYear, currentMonth, 0).getDate();
+          const ds = document.getElementById('dossierStartDate');
+          const de = document.getElementById('dossierEndDate');
+          if (ds) ds.value = `${currentYear}-${C.pad2(currentMonth)}-01`;
+          if (de) de.value = `${currentYear}-${C.pad2(currentMonth)}-${C.pad2(daysInSel)}`;
+          renderTable();
+          if (activeView === 'charts') renderDashboardCharts();
+          if (activeView === 'dossier') renderDossierTable();
+          fetchedAttendanceMonths.add(getMonthKey(currentYear, currentMonth));
+          fetchAttendanceFromGoogleSheets(currentYear, currentMonth, true, false);
+        }
       } else if (msg.type === 'refreshAttendanceFromParent') {
         if (Array.isArray(msg.months)) {
           msg.months.forEach(item => {

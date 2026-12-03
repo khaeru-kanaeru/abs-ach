@@ -344,7 +344,13 @@
         if (msg.module === activeModule) updateHeaderUi();
       } else if (msg.type === 'monthChanged' && msg.year && msg.month) {
         const mod = msg.module === 'ach' ? 'ach' : 'abs';
-        viewedMonthByModule[mod] = { year: Number(msg.year), month: Number(msg.month) };
+        const nextY = Number(msg.year);
+        const nextM = Number(msg.month);
+        viewedMonthByModule.abs = { year: nextY, month: nextM };
+        viewedMonthByModule.ach = { year: nextY, month: nextM };
+        C.setActiveGsheetMonth(canonLine, nextY, nextM);
+        const otherMod = mod === 'ach' ? 'abs' : 'ach';
+        postToFrame(otherMod, { type: 'syncMonthFromParent', year: nextY, month: nextM });
       }
     });
   }

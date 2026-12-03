@@ -811,6 +811,10 @@
           </div>
 
           <div class="header-right">
+            <button type="button" class="btn" id="resBtnSyncGsheets" title="Tarik data terbaru dari Google Sheets untuk periode &amp; line terpilih">
+              ${C.ICONS.refresh}
+              <span>Sync GSheets</span>
+            </button>
             <button type="button" class="btn" id="resBtnPdf" title="Unduh Laporan PDF Terstruktur (.pdf)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
               <span>Export PDF</span>
@@ -1467,48 +1471,89 @@
       });
     }
 
-    function renderReport() {
+    function collectTargetYearMonthsForState(snapshotState) {
+      const seen = new Set();
+      const ymList = [];
+      const addRange = (dates) => {
+        (dates || []).forEach(d => {
+          const k = `${d.year}_${pad2(d.month)}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            ymList.push({ year: d.year, month: d.month });
+          }
+        });
+      };
+      const primaryRange = buildDateList(snapshotState.mode, snapshotState);
+      addRange(primaryRange.dates);
+      if (snapshotState.compareEnabled && snapshotState.compareStart && snapshotState.compareEnd) {
+        const compRange = buildCustomDateRange(snapshotState.compareStart, snapshotState.compareEnd, '');
+        addRange(compRange.dates);
+      }
+      return ymList;
+    }
+
+    function renderReport(forceGsheetFetch) {
       const token = ++activeRenderToken;
       absVisibleLimit = 150;
       achVisibleLimit = 150;
 
       const snapshotState = { ...state };
       const hasCompare = Boolean(snapshotState.compareEnabled && snapshotState.compareStart && snapshotState.compareEnd);
-      const primarySession = createResumeStreamSession(snapshotState);
-      const totalPrimary = primarySession.totalDays;
-
-      // Fast path for single-day without multi-day comparison
-      if (totalPrimary <= 1 && !hasCompare) {
-        for (let i = 0; i < totalPrimary; i++) primarySession.processDay(i);
-        currentReport = primarySession.buildReport(true);
-        currentReport.comparison = null;
-        updateStreamBar(false);
-        paintReportSnapshot(currentReport, { renderChart: true, isFinal: true });
-        activeRenderPromise = Promise.resolve(currentReport);
-        return activeRenderPromise;
-      }
-
-      const compSession = hasCompare
-        ? createResumeStreamSession({
-            ...snapshotState,
-            customRange: { startIso: snapshotState.compareStart, endIso: snapshotState.compareEnd }
-          })
-        : null;
-      const totalSteps = totalPrimary + (compSession ? compSession.totalDays : 0);
-
-      updateStreamBar(true, `Menyiapkan data ${snapshotState.mode === 'monthly' ? 'Bulanan' : 'periode'} (0 / ${totalPrimary} hari)...`, 2);
-
-      let lastChartPaintedAtDay = 0;
-      const chartStride = totalPrimary >= 20 ? 5 : 3;
+      const targetLines = (!snapshotState.line || snapshotState.line === 'ALL')
+        ? C.ALL_LINES.slice()
+        : [C.canonicalLineName(snapshotState.line) || snapshotState.line];
+      const targetYearMonths = collectTargetYearMonthsForState(snapshotState);
 
       activeRenderPromise = (async () => {
+        if (typeof C.ensureLineMonthsFromGsheets === 'function') {
+          updateStreamBar(true, 'Menghubungkan & memeriksa data Google Sheets...', 5);
+          await C.ensureLineMonthsFromGsheets(targetLines, targetYearMonths, {
+            force: Boolean(forceGsheetFetch),
+            onProgress: (p) => {
+              if (token !== activeRenderToken) return;
+              if (p && p.message) {
+                const pct = p.total ? Math.min(45, Math.round((p.completed / p.total) * 45)) : 10;
+                updateStreamBar(true, p.message, pct);
+              }
+            }
+          }).catch(() => null);
+        }
+
+        if (token !== activeRenderToken) return null;
+
+        const primarySession = createResumeStreamSession(snapshotState);
+        const totalPrimary = primarySession.totalDays;
+
+        // Fast path for single-day without multi-day comparison
+        if (totalPrimary <= 1 && !hasCompare) {
+          for (let i = 0; i < totalPrimary; i++) primarySession.processDay(i);
+          currentReport = primarySession.buildReport(true);
+          currentReport.comparison = null;
+          updateStreamBar(false);
+          paintReportSnapshot(currentReport, { renderChart: true, isFinal: true });
+          return currentReport;
+        }
+
+        const compSession = hasCompare
+          ? createResumeStreamSession({
+              ...snapshotState,
+              customRange: { startIso: snapshotState.compareStart, endIso: snapshotState.compareEnd }
+            })
+          : null;
+        const totalSteps = totalPrimary + (compSession ? compSession.totalDays : 0);
+
+        updateStreamBar(true, `Menyiapkan data ${snapshotState.mode === 'monthly' ? 'Bulanan' : 'periode'} (0 / ${totalPrimary} hari)...`, 48);
+
+        let lastChartPaintedAtDay = 0;
+        const chartStride = totalPrimary >= 20 ? 5 : 3;
+
         const primaryDone = await streamSessionAsync(primarySession, token, {
           daysPerChunk: totalPrimary >= 20 ? 2 : 3,
           frameBudgetMs: 10,
           onProgress: (loaded, total, isDone) => {
             if (token !== activeRenderToken) return;
             const lastDate = primarySession.dates[Math.max(0, loaded - 1)];
-            const pct = (loaded / Math.max(1, totalSteps)) * 100;
+            const pct = 48 + (loaded / Math.max(1, totalSteps)) * 52;
             const dateNote = lastDate ? ` · s/d ${lastDate.shortLabel}` : '';
             updateStreamBar(
               true,
@@ -1538,7 +1583,7 @@
             frameBudgetMs: 10,
             onProgress: (loaded, total) => {
               if (token !== activeRenderToken) return;
-              const pct = ((totalPrimary + loaded) / Math.max(1, totalSteps)) * 100;
+              const pct = 48 + ((totalPrimary + loaded) / Math.max(1, totalSteps)) * 52;
               updateStreamBar(
                 true,
                 `Memuat periode pembanding: ${loaded} / ${total} hari...`,
@@ -1664,6 +1709,26 @@
       q('#resCompPreset').value = 'custom';
       renderReport();
     });
+
+    const btnSyncGs = q('#resBtnSyncGsheets');
+    if (btnSyncGs) {
+      btnSyncGs.addEventListener('click', async () => {
+        if (btnSyncGs.disabled) return;
+        const lbl = btnSyncGs.querySelector('span');
+        const prevText = lbl ? lbl.textContent : 'Sync GSheets';
+        btnSyncGs.disabled = true;
+        btnSyncGs.classList.add('is-spinning');
+        if (lbl) lbl.textContent = 'Menarik...';
+        try {
+          await renderReport(true);
+          C.showToast('Data Resume Laporan berhasil ditarik langsung dari Google Sheets.');
+        } finally {
+          btnSyncGs.disabled = false;
+          btnSyncGs.classList.remove('is-spinning');
+          if (lbl) lbl.textContent = prevText;
+        }
+      });
+    }
 
     q('#resBtnPdf').addEventListener('click', async (e) => {
       const btn = e.currentTarget;
