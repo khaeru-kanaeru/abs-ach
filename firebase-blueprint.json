@@ -46,12 +46,82 @@
         }
       },
       "required": ["line", "main", "matrix", "updatedAt", "version"]
+    },
+    "MasterMpSyncSignal": {
+      "title": "MasterMpSyncSignal",
+      "description": "Sinyal sinkronisasi realtime lintas perangkat ketika Master Database MP berubah dari Distribusi MP atau Monitoring Line.",
+      "type": "object",
+      "properties": {
+        "signalId": {
+          "type": "string",
+          "description": "ID unik peristiwa sinkronisasi",
+          "minLength": 3,
+          "maxLength": 80
+        },
+        "reason": {
+          "type": "string",
+          "description": "Deskripsi singkat perubahan Master MP",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Modul sumber perubahan",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "version": {
+          "type": "number",
+          "description": "Nomor revisi sinyal sinkronisasi"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan server (serverTimestamp)"
+        }
+      },
+      "required": ["signalId", "reason", "updatedBy", "version", "updatedAt"]
+    },
+    "UnassignedAlertsState": {
+      "title": "UnassignedAlertsState",
+      "description": "Daftar pemberitahuan realtime untuk MP yang dikeluarkan dari suatu Line (Absensi & Achievements) dan belum memiliki Line pengganti di Distribusi MP.",
+      "type": "object",
+      "properties": {
+        "alerts": {
+          "type": "object",
+          "description": "Peta notifikasi MP tanpa Line berdasarkan kunci NIK ({ [nikKey]: { nik, name, fromLine, section, shift, removedAt, note } })"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Modul yang terakhir memperbarui daftar notifikasi",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "version": {
+          "type": "number",
+          "description": "Nomor revisi daftar notifikasi"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan server (serverTimestamp)"
+        }
+      },
+      "required": ["alerts", "updatedBy", "version", "updatedAt"]
     }
   },
   "firestore": {
     "/line_targets/{lineId}": {
       "schema": { "$ref": "#/entities/LineTarget" },
       "description": "Dokumen konfigurasi Target Proses bersama untuk masing-masing dari 8 line produksi."
+    },
+    "/app_sync/master_mp": {
+      "schema": { "$ref": "#/entities/MasterMpSyncSignal" },
+      "description": "Dokumen sinyal realtime perubahan Master Database MP untuk memperbarui seluruh line tanpa refresh."
+    },
+    "/app_sync/unassigned_alerts": {
+      "schema": { "$ref": "#/entities/UnassignedAlertsState" },
+      "description": "Dokumen pemberitahuan realtime MP yang dikeluarkan dari Line untuk ditampilkan di modul Distribusi MP."
     }
   }
 }

@@ -88,7 +88,8 @@ app.get('/api/sync-latest', (_req, res) => {
 // Strict allowlist of Google Apps Script Web App endpoints (reads config.js, env overrides allowed)
 const GSHEET_TARGETS = Object.freeze({
   abs: process.env.GSHEET_ABS_URL || MACRO_CONFIG.absScriptUrl || 'https://script.google.com/macros/s/AKfycbxdIgLtZN8YZyozcQrZ481IbnfiwvW1XRXKzirxBdTYbbQpCnrukdRADEU8y0K3B3or9A/exec',
-  ach: process.env.GSHEET_ACH_URL || MACRO_CONFIG.achScriptUrl || 'https://script.google.com/macros/s/AKfycbxK0c7XqtHmevfEWCbshBWm_I_SE5wEBPCR0-Z2tpVAaRcuAWPGIpPbBbvQS9YNruWRig/exec'
+  ach: process.env.GSHEET_ACH_URL || MACRO_CONFIG.achScriptUrl || 'https://script.google.com/macros/s/AKfycbxK0c7XqtHmevfEWCbshBWm_I_SE5wEBPCR0-Z2tpVAaRcuAWPGIpPbBbvQS9YNruWRig/exec',
+  master: process.env.GSHEET_MASTER_URL || MACRO_CONFIG.masterScriptUrl || 'https://script.google.com/macros/s/AKfycby42u1NpyDI567WXu-NNkYbyIfMpcw7Qn0GUIdOnCHEvl65SsNepWacexuupBoYWyjz5g/exec'
 });
 
 const ALLOWED_GSHEET_QUERY_KEYS = ['action', 'year', 'month', 'day', 'line', 'shift', '_cb'];
@@ -111,7 +112,7 @@ function resolveAllowedGsheetUrl(targetKey) {
 app.get('/api/gsheet-proxy', async (req, res) => {
   const targetUrl = resolveAllowedGsheetUrl(req.query.target);
   if (!targetUrl) {
-    return res.status(400).json({ ok: false, error: 'Target GSheets tidak valid (gunakan abs atau ach).' });
+    return res.status(400).json({ ok: false, error: 'Target GSheets tidak valid (gunakan abs, ach, atau master).' });
   }
 
   for (const key of ALLOWED_GSHEET_QUERY_KEYS) {
@@ -157,7 +158,7 @@ app.get('/api/gsheet-proxy', async (req, res) => {
 app.post('/api/gsheet-proxy', async (req, res) => {
   const targetUrl = resolveAllowedGsheetUrl(req.query.target || req.body?.target);
   if (!targetUrl) {
-    return res.status(400).json({ ok: false, error: 'Target GSheets tidak valid (gunakan abs atau ach).' });
+    return res.status(400).json({ ok: false, error: 'Target GSheets tidak valid (gunakan abs, ach, atau master).' });
   }
 
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {

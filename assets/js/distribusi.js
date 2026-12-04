@@ -3,7 +3,7 @@
 
   const C = window.MonitoringCommon;
   const CFG = window.DISTRIBUSI_CONFIG || {
-    scriptUrl: (window.MONITORING_CONFIG && (window.MONITORING_CONFIG.masterScriptUrl || window.MONITORING_CONFIG.absScriptUrl)) || C.DEFAULT_GSHEET_ABS_URL
+    scriptUrl: (window.MONITORING_CONFIG && (window.MONITORING_CONFIG.masterScriptUrl || window.MONITORING_CONFIG.absScriptUrl)) || C.DEFAULT_GSHEET_MASTER_URL || C.DEFAULT_GSHEET_ABS_URL
   };
 
   const LAST_SYNC_STORAGE_KEY = 'distribusi_last_gsheet_sync_v1';
@@ -182,6 +182,7 @@
 
           <!-- VIEW 1: DAFTAR MASTER MP -->
           <div id="distMasterView" style="display:flex;flex-direction:column;gap:16px;">
+            <section class="dist-unassigned-alert hidden" id="distUnassignedAlertBanner" role="alert" aria-live="polite"></section>
             <section class="dist-kpi-strip" id="distKpiStrip"></section>
 
             <section class="dist-card dist-card-elevated">
@@ -484,21 +485,25 @@
       source: 'distribusi_mp',
       reason: reasonLabel,
       timestamp: new Date().toISOString(),
-      data: masterList.map(m => ({
-        nik: m.nik,
-        name: m.name,
-        line: m.line,
-        section: m.section,
-        shift: m.shift,
-        proses: m.proses || 'DIRECT',
-        joinDate: m.joinDate || '',
-        oldNik: m.oldNik || '',
-        nikChangeDate: m.nikChangeDate || ''
-      })),
+      data: masterList.map(m => {
+        const prosesVal = String(m.proses || m.kategori || 'DIRECT').toUpperCase().trim() || 'DIRECT';
+        return {
+          nik: m.nik,
+          name: m.name,
+          line: m.line || '',
+          section: m.section || '-',
+          shift: m.shift || 'Shift A',
+          proses: prosesVal,
+          kategori: prosesVal,
+          joinDate: m.joinDate || '',
+          oldNik: m.oldNik || '',
+          nikChangeDate: m.nikChangeDate || ''
+        };
+      }),
       nikHistory: reg.byMpId || {}
     };
 
-    const res = await C.gsheetPost('abs', payload, CFG.scriptUrl);
+    const res = await C.gsheetPost('master', payload, CFG.scriptUrl);
     const ms = Math.round(performance.now() - t0);
     if (res && res.ok) {
       const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -619,13 +624,129 @@
     }
   }
 
+  function collectUnassignedItems() {
+    const alertsMap = C.getUnassignedMpAlerts();
+    const byNorm = new Map();
+    const masterByNorm = new Map();
+
+    masterList.forEach(mp => {
+      if (!mp || !mp.nik) return;
+      const k = C.getUnassignedAlertKey(mp);
+      if (k) masterByNorm.set(k, mp);
+      masterByNorm.set(String(mp.nik).trim(), mp);
+    });
+
+    // 1. Explicit alerts triggered when an MP is removed ("Keluarkan dari Line")
+    Object.keys(alertsMap).forEach(key => {
+      const a = alertsMap[key];
+      if (!a || !a.nik) return;
+      const normK = C.getUnassignedAlertKey(a.nik) || key;
+      const mp = masterByNorm.get(normK) || masterByNorm.get(String(a.nik).trim()) || null;
+      byNorm.set(normK, {
+        key,
+        nik: mp ? mp.nik : a.nik,
+        name: mp ? mp.name : (a.name || a.nik),
+        fromLine: a.fromLine || (mp && mp.unassignedFromLine) || '-',
+        section: (mp && mp.section) || a.section || '-',
+        shift: (mp && mp.shift) || a.shift || '-',
+        removedAt: a.removedAt || '',
+        note: a.note || `MP ini dikeluarkan dari Line ${a.fromLine || '-'} dan saat ini tidak memiliki Line lain. Harap segera diperbarui.`,
+        inMaster: Boolean(mp),
+        source: 'line_removal'
+      });
+    });
+
+    // 2. Any MP in Master Database whose Line is empty / UNASSIGNED
+    masterList.forEach(mp => {
+      if (!mp || !mp.nik) return;
+      const canon = C.resolveMpCanonicalLine(mp);
+      if (!canon || !C.ALL_LINES.includes(canon)) {
+        const normK = C.getUnassignedAlertKey(mp);
+        if (!byNorm.has(normK)) {
+          byNorm.set(normK, {
+            key: normK,
+            nik: mp.nik,
+            name: mp.name || mp.nik,
+            fromLine: mp.unassignedFromLine || '-',
+            section: mp.section || '-',
+            shift: mp.shift || '-',
+            removedAt: '',
+            note: 'MP ini tidak memiliki Line aktif di Master Database. Harap segera tetapkan Line baru atau hapus MP.',
+            inMaster: true,
+            source: 'master_empty_line'
+          });
+        }
+      }
+    });
+
+    return Array.from(byNorm.values()).sort((a, b) =>
+      String(b.removedAt || '').localeCompare(String(a.removedAt || '')) || String(a.name || '').localeCompare(String(b.name || ''))
+    );
+  }
+
+  function renderUnassignedAlertBanner() {
+    const banner = document.getElementById('distUnassignedAlertBanner');
+    if (!banner) return;
+    const items = collectUnassignedItems();
+    if (items.length === 0) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+
+    banner.classList.remove('hidden');
+    banner.innerHTML = `
+      <div class="dist-unassigned-head">
+        <div class="dist-unassigned-title-wrap">
+          <span class="dist-unassigned-icon" aria-hidden="true">!</span>
+          <div>
+            <div class="dist-unassigned-title">Pemberitahuan: ${items.length} Manpower Tidak Memiliki Line Aktif</div>
+            <div class="dist-unassigned-sub">MP di bawah ini telah dikeluarkan dari Line sebelumnya (Absensi &amp; Achievements) atau belum memiliki Line. Harap segera perbarui penempatan Line baru atau hapus dari Master Database.</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-xs" id="btnFilterUnassignedTab">Lihat di Tabel (${items.length})</button>
+      </div>
+      <div class="dist-unassigned-list">
+        ${items.map(item => {
+          const tsLabel = item.removedAt
+            ? new Date(item.removedAt).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+            : 'Perlu Update';
+          return `
+            <div class="dist-unassigned-row">
+              <div class="dist-unassigned-info">
+                <div class="dist-unassigned-mp">
+                  <strong>${C.escapeHtml(item.name)}</strong>
+                  <span class="mono dist-unassigned-nik">${C.escapeHtml(item.nik)}</span>
+                  <span class="dist-unassigned-from">${item.fromLine && item.fromLine !== '-' ? `Keluar dari Line ${C.escapeHtml(item.fromLine)}` : 'Belum Memiliki Line'}</span>
+                  <span class="dist-unassigned-meta">${C.escapeHtml(item.section)} · ${C.escapeHtml(item.shift)} · ${C.escapeHtml(tsLabel)}</span>
+                </div>
+                <div class="dist-unassigned-note">${C.escapeHtml(item.note)}</div>
+              </div>
+              <div class="dist-unassigned-actions">
+                ${item.inMaster
+                  ? `<button type="button" class="btn btn-xs btn-primary btn-alert-edit-mp" data-nik="${C.escapeHtml(item.nik)}">Update Line</button>
+                     <button type="button" class="btn btn-xs btn-danger-ghost btn-alert-del-mp" data-nik="${C.escapeHtml(item.nik)}" title="Hapus MP dari Master">Hapus</button>`
+                  : ''}
+                <button type="button" class="btn btn-xs btn-alert-dismiss" data-alert-key="${C.escapeHtml(item.key)}" data-nik="${C.escapeHtml(item.nik)}" title="Tandai pemberitahuan selesai">Tandai Selesai</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
   function populateSectionFilter() {
     const sel = document.getElementById('distSectionFilter');
     const prev = sel.value || 'ALL';
     const lineFilter = document.getElementById('distLineFilter').value;
     const secs = [...new Set(
       masterList
-        .filter(m => lineFilter === 'ALL' || C.resolveMpCanonicalLine(m) === lineFilter)
+        .filter(m => {
+          if (lineFilter === 'ALL') return true;
+          if (lineFilter === '__UNASSIGNED__') return !C.isValidProductionLine(C.resolveMpCanonicalLine(m));
+          return C.resolveMpCanonicalLine(m) === lineFilter;
+        })
         .map(m => m.section || '-')
     )].sort();
 
@@ -639,14 +760,21 @@
     const lineF = document.getElementById('distLineFilter').value;
     const secF = document.getElementById('distSectionFilter').value;
     const shiftF = document.getElementById('distShiftFilter').value;
+    const alertsMap = C.getUnassignedMpAlerts();
 
     return masterList.filter(mp => {
-      if (lineF !== 'ALL' && C.resolveMpCanonicalLine(mp) !== lineF) return false;
+      const canon = C.resolveMpCanonicalLine(mp);
+      const isUnassigned = !C.isValidProductionLine(canon) || Boolean(alertsMap[C.getUnassignedAlertKey(mp)]);
+      if (lineF === '__UNASSIGNED__') {
+        if (!isUnassigned) return false;
+      } else if (lineF !== 'ALL' && canon !== lineF) {
+        return false;
+      }
       if (secF !== 'ALL' && (mp.section || '-') !== secF) return false;
       if (shiftF !== 'ALL' && (mp.shift || '') !== shiftF) return false;
       if (q) {
         const allNiks = C.getAllNiksForMp(mp).join(' ').toLowerCase();
-        const hay = `${mp.name} ${mp.nik} ${allNiks} ${mp.line} ${C.resolveMpCanonicalLine(mp)} ${mp.section}`.toLowerCase();
+        const hay = `${mp.name} ${mp.nik} ${allNiks} ${mp.line} ${canon} ${mp.section}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -660,21 +788,42 @@
   function renderLineTabs() {
     const bar = document.getElementById('distLineTabsBar');
     if (!bar) return;
-    const activeLine = document.getElementById('distLineFilter')?.value || 'ALL';
+    const sel = document.getElementById('distLineFilter');
+    const activeLine = sel?.value || 'ALL';
     const counts = { ALL: masterList.length };
     C.ALL_LINES.forEach(l => { counts[l] = 0; });
+    const alertsMap = C.getUnassignedMpAlerts();
+    let unassignedCount = 0;
     masterList.forEach(mp => {
       const cl = C.resolveMpCanonicalLine(mp);
+      const hasAlert = Boolean(alertsMap[C.getUnassignedAlertKey(mp)]);
       if (cl && counts[cl] !== undefined) counts[cl]++;
+      if (!C.isValidProductionLine(cl) || hasAlert) unassignedCount++;
     });
+
+    if (sel) {
+      let opt = sel.querySelector('option[value="__UNASSIGNED__"]');
+      if (unassignedCount > 0 && !opt) {
+        opt = document.createElement('option');
+        opt.value = '__UNASSIGNED__';
+        opt.textContent = 'Belum Ada Line';
+        sel.appendChild(opt);
+      } else if (unassignedCount === 0 && opt) {
+        if (sel.value === '__UNASSIGNED__') sel.value = 'ALL';
+        opt.remove();
+      }
+    }
 
     const tabs = [
       { key: 'ALL', label: 'Semua Line', count: counts.ALL },
       ...C.ALL_LINES.map(l => ({ key: l, label: l, count: counts[l] || 0 }))
     ];
+    if (unassignedCount > 0) {
+      tabs.push({ key: '__UNASSIGNED__', label: 'Belum Ada Line', count: unassignedCount, isAlert: true });
+    }
 
     bar.innerHTML = tabs.map(t => `
-      <button type="button" class="dist-line-tab ${activeLine === t.key ? 'active' : ''}" data-line-tab="${C.escapeHtml(t.key)}" role="tab" aria-selected="${activeLine === t.key ? 'true' : 'false'}">
+      <button type="button" class="dist-line-tab ${activeLine === t.key ? 'active' : ''} ${t.isAlert ? 'is-unassigned-tab' : ''}" data-line-tab="${C.escapeHtml(t.key)}" role="tab" aria-selected="${activeLine === t.key ? 'true' : 'false'}">
         <span>${C.escapeHtml(t.label)}</span>
         <span class="dist-line-tab-count mono">${t.count}</span>
       </button>
@@ -759,10 +908,13 @@
     const rows = getFilteredMaster();
     const activeLine = document.getElementById('distLineFilter')?.value || 'ALL';
     const titleEl = document.getElementById('distTableTitle');
+    const alertsMap = C.getUnassignedMpAlerts();
     if (titleEl) {
       titleEl.textContent = activeLine === 'ALL'
         ? 'Daftar Master Manpower — Semua Line'
-        : `Daftar Master Manpower — Line ${activeLine}`;
+        : (activeLine === '__UNASSIGNED__'
+          ? 'Daftar Manpower — Belum Memiliki Line Aktif'
+          : `Daftar Master Manpower — Line ${activeLine}`);
     }
     document.getElementById('distCountLabel').textContent = `${rows.length} dari ${masterList.length} MP`;
 
@@ -784,14 +936,20 @@
       const tenure = C.calculateTenure(mp.joinDate);
       const idInfo = C.getIdentityInfo(mp);
       const histCount = (idInfo.history || []).length;
-      const canonLine = C.resolveMpCanonicalLine(mp) || mp.line || '-';
+      const canonLine = C.resolveMpCanonicalLine(mp);
+      const hasUnassignedAlert = !C.isValidProductionLine(canonLine) || Boolean(alertsMap[C.getUnassignedAlertKey(mp)]);
+      const lineCellHtml = hasUnassignedAlert
+        ? `<span class="dist-unassigned-tag">BELUM ADA LINE</span>`
+        : C.escapeHtml(canonLine || mp.line || '-');
       const isChecked = selectedNiks.has(mp.nik);
       const initials = String(mp.name || 'MP').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || 'MP';
       const shiftStr = mp.shift || '-';
       const shiftTone = shiftStr === 'Shift A' ? 'color:#1d4ed8;font-weight:600;' : (shiftStr === 'Shift B' ? 'color:#047857;font-weight:600;' : 'color:#b45309;font-weight:600;');
+      const prosesStr = String(mp.proses || mp.kategori || 'DIRECT').toUpperCase();
+      const prosesTone = prosesStr === 'INDIRECT' ? 'color:#6d28d9;font-weight:700;' : 'color:#475569;';
 
       return `
-        <tr class="${isChecked ? 'batch-row-selected' : ''}" data-row-nik="${C.escapeHtml(mp.nik)}">
+        <tr class="${isChecked ? 'batch-row-selected' : ''} ${hasUnassignedAlert ? 'row-unassigned-alert' : ''}" data-row-nik="${C.escapeHtml(mp.nik)}">
           <td style="text-align:center;">
             <input type="checkbox" class="dist-checkbox dist-row-check" data-nik="${C.escapeHtml(mp.nik)}" ${isChecked ? 'checked' : ''} aria-label="Pilih ${C.escapeHtml(mp.name)}">
           </td>
@@ -805,10 +963,10 @@
               <span class="dist-mp-name">${C.escapeHtml(mp.name)}</span>
             </div>
           </td>
-          <td style="font-weight:600;color:#0f172a;">${C.escapeHtml(canonLine)}</td>
+          <td style="font-weight:600;color:#0f172a;">${lineCellHtml}</td>
           <td style="color:#334155;">${C.escapeHtml(mp.section || '-')}</td>
           <td style="${shiftTone}">${C.escapeHtml(shiftStr)}</td>
-          <td style="color:#475569;">${C.escapeHtml(mp.proses || 'DIRECT')}</td>
+          <td style="${prosesTone}">${C.escapeHtml(prosesStr)}</td>
           <td class="mono" style="color:#475569;">${mp.joinDate ? C.formatDisplayDate(mp.joinDate) : '-'}</td>
           <td style="color:#475569;">${C.escapeHtml(tenure.formatted)}</td>
           <td class="mono" style="color:${histCount > 0 ? '#2563eb' : '#94a3b8'};font-weight:${histCount > 0 ? '700' : '500'};">
@@ -1142,6 +1300,7 @@
 
   function renderAll() {
     updateAuditTabBadge();
+    renderUnassignedAlertBanner();
     renderLineTabs();
     renderKpis();
     renderTable();
@@ -1246,17 +1405,27 @@
 
       masterList[idx] = updated;
       masterList = C.saveMasterPool(masterList);
+      if (C.isValidProductionLine(nextLine)) {
+        C.unexcludeMpFromModule(nextLine, 'abs', updated);
+        if (String(updated.proses || 'DIRECT').toUpperCase() === 'DIRECT') {
+          C.unexcludeMpFromModule(nextLine, 'ach', updated);
+        } else {
+          C.excludeMpFromModule(nextLine, 'ach', updated);
+        }
+        await C.clearUnassignedMpAlert(updated, { updatedBy: 'Distribusi MP' });
+      }
       document.getElementById('mpCrudModal').classList.add('hidden');
-      await pushRealtimeToAllLines(`Realtime Update MP ${name}`);
+      const localChanges = C.validateAndMigrateAllLines(masterList);
       populateSectionFilter();
       renderAll();
       await pushOverwriteToGoogleSheets(`Update MP ${name}`);
+      await pushRealtimeToAllLines(`Realtime Update MP ${name}`, localChanges);
       if (queuedConflicts.length > 0) {
-        C.showToast(`Perubahan ${name} langsung sinkron realtime ke section Line & tercatat di Audit Log.`);
+        C.showToast(`Perubahan ${name} langsung sinkron realtime ke Line & Google Sheets (tercatat di Audit Log).`);
       } else {
         C.showToast(nikChanged
-          ? `Data ${name} diperbarui realtime (${editingNikOriginal} → ${nik}) & dikirim ke GSheets.`
-          : `Data ${name} langsung sinkron realtime ke section Line ${nextLine} & GSheets.`);
+          ? `Data ${name} diperbarui realtime (${editingNikOriginal} → ${nik}) di semua Line & GSheets.`
+          : `Data ${name} langsung sinkron realtime ke Line ${nextLine} & GSheets.`);
       }
     } else {
       if (masterList.some(m => m.nik === nik)) {
@@ -1265,12 +1434,17 @@
       const created = C.normalizeMpRecord({ nik, name, line, explicitLine: true, section, shift, proses, joinDate });
       masterList.push(created);
       masterList = C.saveMasterPool(masterList);
+      if (C.isValidProductionLine(line)) {
+        C.unexcludeMpFromModule(line, 'both', created);
+        await C.clearUnassignedMpAlert(created, { updatedBy: 'Distribusi MP' });
+      }
       document.getElementById('mpCrudModal').classList.add('hidden');
-      await pushRealtimeToAllLines(`Realtime Tambah MP ${name}`);
+      const localChanges = C.validateAndMigrateAllLines(masterList);
       populateSectionFilter();
       renderAll();
       await pushOverwriteToGoogleSheets(`Tambah MP ${name}`);
-      C.showToast(`${name} berhasil ditambahkan & langsung sinkron realtime ke Line ${line}.`);
+      await pushRealtimeToAllLines(`Realtime Tambah MP ${name}`, localChanges);
+      C.showToast(`${name} berhasil ditambahkan & langsung sinkron realtime ke Line ${line} & GSheets.`);
     }
   }
 
@@ -1278,7 +1452,7 @@
     const mp = masterList.find(m => m.nik === nik);
     if (!mp) return;
     nikChangeTargetNik = nik;
-    document.getElementById('nikChangeMpLabel').textContent = `${mp.name} · Line ${C.canonicalLineName(mp.line)} · ${mp.section}`;
+    document.getElementById('nikChangeMpLabel').textContent = `${mp.name} · Line ${C.canonicalLineName(mp.line) || 'Belum Ada Line'} · ${mp.section}`;
     document.getElementById('ncOldNik').value = mp.nik;
     document.getElementById('ncNewNik').value = '';
     document.getElementById('ncDate').value = C.toISODate(new Date());
@@ -1321,17 +1495,18 @@
     masterList = C.saveMasterPool(masterList);
 
     document.getElementById('nikChangeModal').classList.add('hidden');
-    await pushRealtimeToAllLines(`Realtime Ganti NIK ${oldNik} -> ${newNik}`);
+    const localChanges = C.validateAndMigrateAllLines(masterList);
     renderAll();
     await pushOverwriteToGoogleSheets(`Ganti NIK ${oldNik} -> ${newNik}`);
-    C.showToast(`NIK ${mp.name} diubah (${oldNik} → ${newNik}) & langsung sinkron realtime ke section Line.`);
+    await pushRealtimeToAllLines(`Realtime Ganti NIK ${oldNik} -> ${newNik}`, localChanges);
+    C.showToast(`NIK ${mp.name} diubah (${oldNik} → ${newNik}) & langsung sinkron realtime ke Line & GSheets.`);
   }
 
   function openDeleteModal(nik) {
     const mp = masterList.find(m => m.nik === nik);
     if (!mp) return;
     pendingDeleteNik = nik;
-    document.getElementById('deleteMpLabel').textContent = `${mp.name} (${mp.nik}) — Line ${C.canonicalLineName(mp.line)}`;
+    document.getElementById('deleteMpLabel').textContent = `${mp.name} (${mp.nik}) — Line ${C.canonicalLineName(mp.line) || 'Belum Ada Line'}`;
     document.getElementById('deleteMpModal').classList.remove('hidden');
   }
 
@@ -1341,13 +1516,17 @@
     selectedNiks.delete(pendingDeleteNik);
     masterList = masterList.filter(m => m.nik !== pendingDeleteNik);
     masterList = C.saveMasterPool(masterList);
+    if (mp) {
+      await C.clearUnassignedMpAlert(mp, { updatedBy: 'Distribusi MP' });
+    }
     pendingDeleteNik = null;
     document.getElementById('deleteMpModal').classList.add('hidden');
-    await pushRealtimeToAllLines(`Realtime Hapus MP ${mp ? mp.name : ''}`);
+    const localChanges = C.validateAndMigrateAllLines(masterList);
     populateSectionFilter();
     renderAll();
     await pushOverwriteToGoogleSheets(`Hapus MP ${mp ? mp.name : ''}`);
-    C.showToast(`MP ${mp ? mp.name : ''} dihapus & langsung sinkron realtime ke section Line.`);
+    await pushRealtimeToAllLines(`Realtime Hapus MP ${mp ? mp.name : ''}`, localChanges);
+    C.showToast(`MP ${mp ? mp.name : ''} dihapus & langsung sinkron realtime ke semua Line & GSheets.`);
   }
 
   /* ================= BATCH UPDATE MODAL HANDLERS ================= */
@@ -1429,6 +1608,16 @@
       );
 
       masterList = C.saveMasterPool(masterList);
+      if (newLine && C.isValidProductionLine(newLine)) {
+        const updatedTargets = masterList.filter(m => targets.has(m.nik));
+        for (const m of updatedTargets) {
+          C.unexcludeMpFromModule(newLine, 'both', m);
+          if (String(m.proses || 'DIRECT').toUpperCase() === 'INDIRECT') {
+            C.excludeMpFromModule(newLine, 'ach', m);
+          }
+          await C.clearUnassignedMpAlert(m, { updatedBy: 'Distribusi MP (Batch Update)' });
+        }
+      }
       selectedNiks.clear();
       document.getElementById('batchUpdateModal').classList.add('hidden');
       populateSectionFilter();
@@ -1694,6 +1883,80 @@
         C.hideHoverPopover();
       }
     });
+
+    // Unassigned MP Alert Banner delegated clicks
+    const alertBanner = document.getElementById('distUnassignedAlertBanner');
+    if (alertBanner) {
+      alertBanner.addEventListener('click', async (e) => {
+        const filterBtn = e.target.closest('#btnFilterUnassignedTab');
+        if (filterBtn) {
+          const sel = document.getElementById('distLineFilter');
+          if (sel) {
+            if (!sel.querySelector('option[value="__UNASSIGNED__"]')) {
+              const opt = document.createElement('option');
+              opt.value = '__UNASSIGNED__';
+              opt.textContent = 'Belum Ada Line';
+              sel.appendChild(opt);
+            }
+            sel.value = '__UNASSIGNED__';
+          }
+          populateSectionFilter();
+          renderLineTabs();
+          renderKpis();
+          renderTable();
+          return;
+        }
+        const editBtn = e.target.closest('.btn-alert-edit-mp');
+        if (editBtn) {
+          openCrudModal(editBtn.dataset.nik);
+          setTimeout(() => { document.getElementById('fLine')?.focus(); }, 60);
+          return;
+        }
+        const delBtn = e.target.closest('.btn-alert-del-mp');
+        if (delBtn) {
+          openDeleteModal(delBtn.dataset.nik);
+          return;
+        }
+        const dismissBtn = e.target.closest('.btn-alert-dismiss');
+        if (dismissBtn) {
+          const nik = dismissBtn.dataset.nik || dismissBtn.dataset.alertKey;
+          await C.clearUnassignedMpAlert(nik, { updatedBy: 'Distribusi MP (Dismiss)' });
+          renderAll();
+          C.showToast('Pemberitahuan MP tanpa Line ditandai selesai.');
+        }
+      });
+    }
+  }
+
+  function applyLiveMasterSyncEvent(ev) {
+    if (!ev) return;
+    if (Array.isArray(ev.masterPool) && ev.masterPool.length > 0) {
+      masterList = C.saveMasterPool(ev.masterPool);
+      C.reconcileUnassignedAlertsWithMaster(masterList);
+    } else {
+      masterList = C.getMasterPool();
+    }
+
+    if (ev.unassignedAlert && ev.unassignedAlert.nik) {
+      const curAlerts = C.getUnassignedMpAlerts();
+      const ak = C.getUnassignedAlertKey(ev.unassignedAlert.nik);
+      if (ak) {
+        curAlerts[ak] = ev.unassignedAlert;
+        C.saveUnassignedMpAlerts(curAlerts);
+      }
+      C.showToast(
+        `Perhatian: ${ev.unassignedAlert.name} dikeluarkan dari Line ${ev.unassignedAlert.fromLine} dan tidak memiliki Line lain. Segera perbarui!`
+      );
+    } else if (ev.source === 'smart-cloud-sync' && ev.masterChanged) {
+      const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      setApiConnectionState('online', `Auto-Sync GSheets (${masterList.length} MP)`);
+      updateGsheetMetaLabel(`Auto-Sync Database MP · ${nowStr} (${masterList.length} MP)`);
+    }
+
+    const validNiks = new Set(masterList.map(m => m.nik));
+    selectedNiks.forEach(n => { if (!validNiks.has(n)) selectedNiks.delete(n); });
+    populateSectionFilter();
+    renderAll();
   }
 
   function init() {
@@ -1703,6 +1966,30 @@
     populateSectionFilter();
     bindEvents();
     renderAll();
+
+    // Realtime cross-device Unassigned MP Alerts (Firestore onSnapshot)
+    if (typeof C.subscribeUnassignedAlertsCloud === 'function') {
+      C.subscribeUnassignedAlertsCloud(() => {
+        C.reconcileUnassignedAlertsWithMaster(masterList);
+        renderUnassignedAlertBanner();
+        renderLineTabs();
+        renderTable();
+      });
+    }
+    if (typeof C.syncUnassignedAlertsFromCloud === 'function') {
+      C.syncUnassignedAlertsFromCloud().then(() => {
+        C.reconcileUnassignedAlertsWithMaster(masterList);
+        renderUnassignedAlertBanner();
+        renderLineTabs();
+        renderTable();
+      }).catch(() => {});
+    }
+
+    // Realtime Master MP sync (Google Sheets Smart Cloud Polling + Firestore signal + BroadcastChannel)
+    C.subscribeSyncSignal((ev) => {
+      applyLiveMasterSyncEvent(ev);
+    }, { mode: 'master', intervalMs: 8000 });
+
     pullFromGoogleSheets(false);
   }
 

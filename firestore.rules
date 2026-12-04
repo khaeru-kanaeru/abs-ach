@@ -53,6 +53,36 @@ service cloud.firestore {
         && (!data.keys().hasAny(['updatedBy']) || (data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80));
     }
 
+    function isValidMasterMpSyncSignal(data) {
+      return data.keys().hasAll(['signalId', 'reason', 'updatedBy', 'version', 'updatedAt'])
+        && data.keys().hasOnly(['signalId', 'reason', 'updatedBy', 'version', 'updatedAt'])
+        && data.signalId is string
+        && data.signalId.size() >= 3
+        && data.signalId.size() <= 80
+        && data.reason is string
+        && data.reason.size() >= 1
+        && data.reason.size() <= 160
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 80
+        && data.version is number
+        && data.version >= 1
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUnassignedAlertsState(data) {
+      return data.keys().hasAll(['alerts', 'updatedBy', 'version', 'updatedAt'])
+        && data.keys().hasOnly(['alerts', 'updatedBy', 'version', 'updatedAt'])
+        && data.alerts is map
+        && data.alerts.size() <= 200
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 80
+        && data.version is number
+        && data.version >= 1
+        && data.updatedAt is timestamp;
+    }
+
     // Startup connectivity check document
     match /test/{docId} {
       allow get: if isValidId(docId) && docId == 'connection';
@@ -71,6 +101,29 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().line == existing().line
         && incoming().diff(existing()).affectedKeys().hasOnly(['main', 'matrix', 'updatedAt', 'updatedBy', 'version']);
+      allow delete: if false;
+    }
+
+    // Shared Realtime Master MP sync signals and Unassigned MP alerts
+    match /app_sync/{docId} {
+      allow get: if isValidId(docId) && (docId == 'master_mp' || docId == 'unassigned_alerts');
+      allow list: if false;
+      allow create: if isValidId(docId)
+        && incoming().updatedAt == request.time
+        && (
+          (docId == 'master_mp' && isValidMasterMpSyncSignal(incoming())) ||
+          (docId == 'unassigned_alerts' && isValidUnassignedAlertsState(incoming()))
+        );
+      allow update: if isValidId(docId)
+        && incoming().updatedAt == request.time
+        && (
+          (docId == 'master_mp'
+            && isValidMasterMpSyncSignal(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['signalId', 'reason', 'updatedBy', 'version', 'updatedAt'])) ||
+          (docId == 'unassigned_alerts'
+            && isValidUnassignedAlertsState(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['alerts', 'updatedBy', 'version', 'updatedAt']))
+        );
       allow delete: if false;
     }
   }

@@ -33,8 +33,10 @@
     // Endpoint POST: { line, year, month, day, records }
     achScriptUrl: 'https://script.google.com/macros/s/AKfycbxK0c7XqtHmevfEWCbshBWm_I_SE5wEBPCR0-Z2tpVAaRcuAWPGIpPbBbvQS9YNruWRig/exec',
 
-    // Endpoint default untuk Master Database Manpower
-    masterScriptUrl: 'https://script.google.com/macros/s/AKfycbxdIgLtZN8YZyozcQrZ481IbnfiwvW1XRXKzirxBdTYbbQpCnrukdRADEU8y0K3B3or9A/exec',
+    // Endpoint default untuk Master Database Manpower (Database MP)
+    // Endpoint GET : ?action=getManpower
+    // Endpoint POST: { action: "overwriteMaster", data: [...] }
+    masterScriptUrl: 'https://script.google.com/macros/s/AKfycby42u1NpyDI567WXu-NNkYbyIfMpcw7Qn0GUIdOnCHEvl65SsNepWacexuupBoYWyjz5g/exec',
 
     // Arsitektur 1 Sheet Bulanan Terpadu
     sheetFormat: {
@@ -50,6 +52,7 @@
         masterScriptUrl: this.masterScriptUrl,
         absUrlValid: /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/i.test(String(this.absScriptUrl || '').trim()),
         achUrlValid: /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/i.test(String(this.achScriptUrl || '').trim()),
+        masterUrlValid: /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/i.test(String(this.masterScriptUrl || '').trim()),
         sheetFormat: this.sheetFormat,
         checkedAt: new Date().toISOString()
       };

@@ -1365,25 +1365,33 @@
   const MACRO_CFG = (global && global.MONITORING_CONFIG) ? global.MONITORING_CONFIG : {};
   const DEFAULT_GSHEET_ABS_URL = MACRO_CFG.absScriptUrl || 'https://script.google.com/macros/s/AKfycbxdIgLtZN8YZyozcQrZ481IbnfiwvW1XRXKzirxBdTYbbQpCnrukdRADEU8y0K3B3or9A/exec';
   const DEFAULT_GSHEET_ACH_URL = MACRO_CFG.achScriptUrl || 'https://script.google.com/macros/s/AKfycbxK0c7XqtHmevfEWCbshBWm_I_SE5wEBPCR0-Z2tpVAaRcuAWPGIpPbBbvQS9YNruWRig/exec';
-  const DEFAULT_GSHEET_MASTER_URL = MACRO_CFG.masterScriptUrl || DEFAULT_GSHEET_ABS_URL;
+  const DEFAULT_GSHEET_MASTER_URL = MACRO_CFG.masterScriptUrl || 'https://script.google.com/macros/s/AKfycby42u1NpyDI567WXu-NNkYbyIfMpcw7Qn0GUIdOnCHEvl65SsNepWacexuupBoYWyjz5g/exec';
 
   const MASTER_POOL_KEY = 'master_mp_pool_global';
   const TRANSFER_LOG_KEY = 'mp_transfer_log_v1';
   const SYNC_EVENT_KEY = 'mp_sync_broadcast_event';
   const SYNC_CHANNEL_NAME = 'production_mp_sync_channel';
+  const UNASSIGNED_ALERTS_KEY = 'mp_unassigned_alerts_v1';
+  const UNASSIGNED_LINE_TOKENS = new Set(['', '-', 'NONE', 'NULL', 'N/A', 'UNASSIGNED', 'BELUM ADA LINE', 'TIDAK ADA LINE', 'NO LINE']);
 
   function canonicalLineName(rawLine) {
     const clean = String(rawLine || '').toUpperCase().replace(/^LINE\s+/, '').trim();
-    if (!clean) return '';
+    if (!clean || UNASSIGNED_LINE_TOKENS.has(clean)) return '';
     for (const l of ALL_LINES) {
       if (isLineMatch(clean, l)) return l;
     }
     return clean;
   }
 
+  function isValidProductionLine(rawLine) {
+    const canon = canonicalLineName(rawLine);
+    return Boolean(canon && ALL_LINES.includes(canon));
+  }
+
   function resolveMpCanonicalLine(mp) {
     if (!mp) return '';
     const rawLine = mp.line || '';
+    if (UNASSIGNED_LINE_TOKENS.has(String(rawLine).toUpperCase().trim())) return '';
     if (mp.explicitLine) return canonicalLineName(rawLine);
     const sec = String(mp.section || '').toLowerCase();
     if (isLineMatch(rawLine, 'ACCESSORIES')) return 'ACCESSORIES';
@@ -1451,7 +1459,7 @@
       }
     }
 
-    const directBase = fallbackUrl || (target === 'ach' ? DEFAULT_GSHEET_ACH_URL : DEFAULT_GSHEET_ABS_URL);
+    const directBase = fallbackUrl || (target === 'master' ? DEFAULT_GSHEET_MASTER_URL : (target === 'ach' ? DEFAULT_GSHEET_ACH_URL : DEFAULT_GSHEET_ABS_URL));
     if (!directBase) throw new Error('URL Google Sheets tidak tersedia');
     const directUrl = new URL(directBase);
     Object.entries(mergedParams).forEach(([k, v]) => {
@@ -1551,7 +1559,7 @@
       }
     }
 
-    const directBase = fallbackUrl || (target === 'ach' ? DEFAULT_GSHEET_ACH_URL : DEFAULT_GSHEET_ABS_URL);
+    const directBase = fallbackUrl || (target === 'master' ? DEFAULT_GSHEET_MASTER_URL : (target === 'ach' ? DEFAULT_GSHEET_ACH_URL : DEFAULT_GSHEET_ABS_URL));
     if (!directBase) return { ok: false, error: 'URL Google Sheets tidak tersedia' };
     try {
       const r = await fetch(directBase, {
@@ -1641,22 +1649,56 @@
     return { year: null, month: null };
   }
 
+  function isValidMasterManpowerList(list) {
+    if (!Array.isArray(list) || list.length === 0) return false;
+    const normalized = list.map(normalizeMpRecord).filter(m => m.nik);
+    if (normalized.length === 0) return false;
+    if (normalized.length >= 20) {
+      const sameAsLineCount = normalized.filter(m =>
+        m.line && String(m.nik).toUpperCase().trim() === String(m.line).toUpperCase().trim()
+      ).length;
+      if (sameAsLineCount > normalized.length * 0.5) return false;
+      const uniqueNiks = new Set(normalized.map(m => normalizeNikKey(m.nik) || m.nik));
+      if (uniqueNiks.size < Math.min(10, Math.floor(normalized.length * 0.25))) return false;
+    }
+    return true;
+  }
+
   async function fetchMasterManpowerFromGsheets(options) {
     const fetchOpts = options && options.force ? { force: true } : undefined;
     let rawList = [];
     let firstHtmlErr = null;
     try {
-      const res = await gsheetGet('abs', { action: 'getManpower' }, DEFAULT_GSHEET_MASTER_URL, fetchOpts);
-      rawList = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
-    } catch (e1) {
-      if (e1 && e1.htmlError) firstHtmlErr = e1;
+      const res = await gsheetGet('master', { action: 'getManpower' }, DEFAULT_GSHEET_MASTER_URL, fetchOpts);
+      const candidate = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
+      if (isValidMasterManpowerList(candidate)) {
+        rawList = candidate;
+      }
+    } catch (e0) {
+      if (e0 && e0.htmlError) firstHtmlErr = e0;
       rawList = [];
     }
 
     if (rawList.length === 0) {
       try {
+        const res1 = await gsheetGet('abs', { action: 'getManpower' }, DEFAULT_GSHEET_ABS_URL, fetchOpts);
+        const candidate1 = Array.isArray(res1) ? res1 : (Array.isArray(res1?.data) ? res1.data : []);
+        if (isValidMasterManpowerList(candidate1)) {
+          rawList = candidate1;
+        }
+      } catch (e1) {
+        if (!firstHtmlErr && e1 && e1.htmlError) firstHtmlErr = e1;
+        rawList = [];
+      }
+    }
+
+    if (rawList.length === 0) {
+      try {
         const res2 = await gsheetGet('ach', { action: 'getManpower' }, DEFAULT_GSHEET_ACH_URL, fetchOpts);
-        rawList = Array.isArray(res2) ? res2 : (Array.isArray(res2?.data) ? res2.data : []);
+        const candidate2 = Array.isArray(res2) ? res2 : (Array.isArray(res2?.data) ? res2.data : []);
+        if (isValidMasterManpowerList(candidate2)) {
+          rawList = candidate2;
+        }
       } catch (e2) {
         if (firstHtmlErr) throw firstHtmlErr;
         throw e2;
@@ -2930,7 +2972,8 @@
   /**
    * Validates ALL 8 lines against the latest Master DB:
    * - Detects MP line transfers, moves roster membership & historical data without overwriting
-   * - Detects MP section/shift/name/joinDate updates in place without touching existing data
+   * - Detects MP section/shift/name/joinDate/proses updates in place without touching existing data
+   * - Updates BOTH Absensi (line_mp_abs_*) AND Achievements (line_mp_ach_*) rosters for all 8 lines
    * - Detects NIK changes via identity registry without losing records
    */
   function validateAndMigrateAllLines(latestMasterList) {
@@ -2950,7 +2993,9 @@
       const info = getIdentityInfo(mp);
       const key = info.mpId || mp.nik;
       const canon = resolveMpCanonicalLine(mp);
-      if (canon) prevLocationByMpId[key] = { line: canon, section: mp.section, shift: mp.shift, mp };
+      if (canon && ALL_LINES.includes(canon)) {
+        prevLocationByMpId[key] = { line: canon, section: mp.section, shift: mp.shift, proses: mp.proses || 'DIRECT', mp };
+      }
     });
 
     ALL_LINES.forEach(line => {
@@ -2958,7 +3003,9 @@
       roster.forEach(mp => {
         const info = getIdentityInfo(mp);
         const key = info.mpId || mp.nik;
-        prevLocationByMpId[key] = { line, section: mp.section, shift: mp.shift, mp };
+        if (!prevLocationByMpId[key]) {
+          prevLocationByMpId[key] = { line, section: mp.section, shift: mp.shift, proses: mp.proses || 'DIRECT', mp };
+        }
       });
     });
 
@@ -2972,14 +3019,18 @@
 
     master.forEach(mp => {
       const targetLine = resolveMpCanonicalLine(mp);
+      const validTarget = Boolean(targetLine && ALL_LINES.includes(targetLine));
       const info = getIdentityInfo(mp);
       const key = info.mpId || mp.nik;
       activeMpIdsInMaster.add(key);
 
       const prev = prevLocationByMpId[key];
+      const nextProses = String(mp.proses || mp.kategori || 'DIRECT').toUpperCase().trim() || 'DIRECT';
+
       if (prev) {
-        if (targetLine && prev.line !== targetLine) {
-          // MP moved to a different Line -> move data cleanly without overwriting!
+        if (validTarget && prev.line !== targetLine) {
+          // MP moved to a different Line -> clear old exclusions on target line & move data cleanly
+          unexcludeMpFromModule(targetLine, 'both', mp);
           const res = migrateMpRecordsAcrossLines(mp, prev.line, targetLine);
           summary.migratedDays += (res.movedAttendanceDays + res.movedAchievementDays);
           const item = {
@@ -2995,7 +3046,7 @@
           };
           summary.movedLine.push(item);
           recordTransfer({ type: 'LINE_TRANSFER', ...item });
-        } else if (prev.section !== mp.section) {
+        } else if (validTarget && prev.section !== mp.section) {
           const item = {
             mpId: key,
             nik: mp.nik,
@@ -3007,12 +3058,21 @@
           summary.movedSection.push(item);
           recordTransfer({ type: 'SECTION_TRANSFER', ...item });
         }
-      } else if (targetLine) {
+
+        // If proses changed from INDIRECT -> DIRECT in Master DB / GSheets, unexclude from Achievements automatically
+        if (validTarget && prev.proses && prev.proses !== nextProses) {
+          if (nextProses === 'DIRECT') {
+            unexcludeMpFromModule(targetLine, 'ach', mp);
+          } else if (nextProses === 'INDIRECT') {
+            excludeMpFromModule(targetLine, 'ach', mp);
+          }
+        }
+      } else if (validTarget) {
         summary.added.push({ nik: mp.nik, name: mp.name, line: targetLine, section: mp.section });
       }
 
-      if (targetLine && newRosterByLine[targetLine]) {
-        newRosterByLine[targetLine].push({ ...mp, line: targetLine, mpId: info.mpId });
+      if (validTarget && newRosterByLine[targetLine]) {
+        newRosterByLine[targetLine].push({ ...mp, line: targetLine, proses: nextProses, kategori: nextProses, mpId: info.mpId });
       }
     });
 
@@ -3024,19 +3084,226 @@
       }
     });
 
-    // Save updated rosters for all lines
+    // Save updated Absensi AND Achievements rosters for all 8 lines
     ALL_LINES.forEach(line => {
-      const sorted = newRosterByLine[line].sort((a, b) =>
-        (a.shift || '').localeCompare(b.shift || '') || (a.name || '').localeCompare(b.name || '')
-      );
-      saveLineRoster(line, sorted);
+      const excludedAbs = getExcludedMpKeys(line, 'abs');
+      const excludedAch = getExcludedMpKeys(line, 'ach');
+
+      const sortedAbs = newRosterByLine[line]
+        .filter(m => !isMpExcludedFromModule(excludedAbs, m))
+        .sort((a, b) => (a.shift || '').localeCompare(b.shift || '') || (a.name || '').localeCompare(b.name || ''));
+      saveLineRoster(line, sortedAbs);
+
+      const sortedAch = newRosterByLine[line]
+        .filter(m => {
+          const isDirect = String(m.proses || m.kategori || 'DIRECT').toUpperCase().trim() === 'DIRECT';
+          return isDirect && !isMpExcludedFromModule(excludedAch, m);
+        })
+        .sort((a, b) => (a.shift || '').localeCompare(b.shift || '') || (a.name || '').localeCompare(b.name || ''));
+      saveAchievementLineRoster(line, sortedAch);
     });
 
     return summary;
   }
 
+  /* ================= UNASSIGNED MP ALERTS (KELUARKAN DARI LINE -> DISTRIBUSI MP) ================= */
+  function getUnassignedAlertKey(nikOrMp) {
+    const rawNik = (nikOrMp && typeof nikOrMp === 'object') ? nikOrMp.nik : nikOrMp;
+    const cleaned = String(rawNik || '').trim();
+    if (!cleaned) return '';
+    return normalizeNikKey(cleaned) || cleaned;
+  }
+
+  function getUnassignedMpAlerts() {
+    try {
+      const raw = safeGetItem(UNASSIGNED_ALERTS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      }
+    } catch (_e) { /* ignore */ }
+    return {};
+  }
+
+  function saveUnassignedMpAlerts(alertsMap) {
+    const safeObj = (alertsMap && typeof alertsMap === 'object' && !Array.isArray(alertsMap)) ? alertsMap : {};
+    try {
+      safeSetItem(UNASSIGNED_ALERTS_KEY, JSON.stringify(safeObj));
+    } catch (_e) { /* ignore */ }
+    return safeObj;
+  }
+
+  async function reportUnassignedMp(mp, fromLine, customNote) {
+    if (!mp || !mp.nik) return null;
+    const key = getUnassignedAlertKey(mp);
+    if (!key) return null;
+    const canonFrom = canonicalLineName(fromLine || mp.line || '') || String(fromLine || '');
+    const entry = {
+      nik: String(mp.nik).trim(),
+      name: String(mp.name || mp.nik).trim(),
+      fromLine: canonFrom,
+      section: String(mp.section || '-').trim() || '-',
+      shift: String(mp.shift || '').trim(),
+      removedAt: new Date().toISOString(),
+      note: customNote || `Dikeluarkan dari Line ${canonFrom} (Absensi & Achievements). MP ini tidak memiliki Line lain — harap segera perbarui penempatan Line di Distribusi MP.`
+    };
+
+    const current = getUnassignedMpAlerts();
+    current[key] = entry;
+    saveUnassignedMpAlerts(current);
+
+    if (global.FirebaseTargetSync && typeof global.FirebaseTargetSync.upsertUnassignedAlert === 'function') {
+      try {
+        await global.FirebaseTargetSync.upsertUnassignedAlert(key, entry, {
+          updatedBy: `Line ${canonFrom || 'Monitoring'}`
+        });
+      } catch (_e) { /* offline fallback already saved locally */ }
+    }
+
+    return entry;
+  }
+
+  async function clearUnassignedMpAlert(nikOrMp, meta) {
+    const mpObj = (nikOrMp && typeof nikOrMp === 'object') ? nikOrMp : { nik: String(nikOrMp || '').trim() };
+    const info = getIdentityInfo(mpObj);
+    const keySet = new Set();
+    [mpObj.nik, mpObj.oldNik, ...(info.allNiks || [])].filter(Boolean).forEach(n => {
+      const s = String(n).trim();
+      if (s) {
+        keySet.add(s);
+        const norm = normalizeNikKey(s);
+        if (norm) keySet.add(norm);
+      }
+    });
+    const keys = Array.from(keySet);
+    if (keys.length === 0) return { ok: true, changed: false };
+
+    const current = getUnassignedMpAlerts();
+    let localChanged = false;
+    keys.forEach(k => {
+      if (Object.prototype.hasOwnProperty.call(current, k)) {
+        delete current[k];
+        localChanged = true;
+      }
+    });
+    if (localChanged) {
+      saveUnassignedMpAlerts(current);
+    }
+
+    if (global.FirebaseTargetSync && typeof global.FirebaseTargetSync.removeUnassignedAlertsByKeys === 'function') {
+      try {
+        await global.FirebaseTargetSync.removeUnassignedAlertsByKeys(keys, meta || { updatedBy: 'Distribusi MP' });
+      } catch (_e) { /* ignore offline */ }
+    }
+
+    return { ok: true, changed: localChanged, alerts: current };
+  }
+
+  function reconcileUnassignedAlertsWithMaster(masterList) {
+    const list = Array.isArray(masterList) ? masterList : getMasterPool();
+    const current = getUnassignedMpAlerts();
+    const byNormNik = new Map();
+    list.forEach(mp => {
+      if (!mp || !mp.nik) return;
+      const k = getUnassignedAlertKey(mp);
+      if (k) byNormNik.set(k, mp);
+      byNormNik.set(String(mp.nik).trim(), mp);
+    });
+
+    const keysToClear = [];
+    Object.keys(current).forEach(k => {
+      const alert = current[k];
+      if (!alert) return;
+      const mp = byNormNik.get(k) || byNormNik.get(getUnassignedAlertKey(alert.nik));
+      if (!mp) {
+        // MP was deleted from Master Database -> alert resolved
+        keysToClear.push(k);
+        return;
+      }
+      const assignedLine = resolveMpCanonicalLine(mp);
+      if (assignedLine && ALL_LINES.includes(assignedLine) && assignedLine !== canonicalLineName(alert.fromLine)) {
+        // MP was moved to a different valid line in GSheets/Master DB -> alert resolved
+        keysToClear.push(k);
+      }
+    });
+
+    if (keysToClear.length > 0) {
+      keysToClear.forEach(k => { delete current[k]; });
+      saveUnassignedMpAlerts(current);
+      if (global.FirebaseTargetSync && typeof global.FirebaseTargetSync.removeUnassignedAlertsByKeys === 'function') {
+        global.FirebaseTargetSync.removeUnassignedAlertsByKeys(keysToClear, { updatedBy: 'Auto-Reconcile Master' }).catch(() => {});
+      }
+    }
+    return current;
+  }
+
+  async function syncUnassignedAlertsFromCloud() {
+    if (!global.FirebaseTargetSync || typeof global.FirebaseTargetSync.fetchUnassignedAlerts !== 'function') {
+      return getUnassignedMpAlerts();
+    }
+    try {
+      const res = await global.FirebaseTargetSync.fetchUnassignedAlerts({ forceServer: true });
+      if (res && res.alerts) {
+        saveUnassignedMpAlerts(res.alerts);
+        return res.alerts;
+      }
+    } catch (_e) { /* ignore offline */ }
+    return getUnassignedMpAlerts();
+  }
+
+  function subscribeUnassignedAlertsCloud(onUpdate) {
+    if (!global.FirebaseTargetSync || typeof global.FirebaseTargetSync.subscribeUnassignedAlerts !== 'function') {
+      return () => {};
+    }
+    return global.FirebaseTargetSync.subscribeUnassignedAlerts((res) => {
+      const alerts = (res && res.alerts) ? res.alerts : {};
+      saveUnassignedMpAlerts(alerts);
+      if (typeof onUpdate === 'function') {
+        onUpdate(alerts, res);
+      }
+    });
+  }
+
+  async function pushMasterManpowerToGsheets(masterList, reasonLabel, scriptUrl) {
+    const list = Array.isArray(masterList) ? masterList : getMasterPool();
+    let reg = {};
+    try {
+      reg = JSON.parse(safeGetItem('mp_identity_registry_v2') || '{}');
+    } catch (_e) { reg = {}; }
+
+    const payload = {
+      action: 'overwriteMaster',
+      source: 'monitoring_app',
+      reason: reasonLabel || 'Update Master MP',
+      timestamp: new Date().toISOString(),
+      data: list.map(m => {
+        const prosesVal = String(m.proses || m.kategori || 'DIRECT').toUpperCase().trim() || 'DIRECT';
+        return {
+          nik: m.nik,
+          name: m.name,
+          line: m.line || '',
+          section: m.section || '-',
+          shift: m.shift || 'Shift A',
+          proses: prosesVal,
+          kategori: prosesVal,
+          joinDate: m.joinDate || '',
+          oldNik: m.oldNik || '',
+          nikChangeDate: m.nikChangeDate || ''
+        };
+      }),
+      nikHistory: reg.byMpId || {}
+    };
+
+    const res = await gsheetPost('master', payload, scriptUrl || DEFAULT_GSHEET_MASTER_URL);
+    return res;
+  }
+
   /* ================= CROSS-TAB SYNC BROADCAST & SMART CLOUD POLLING ================= */
   let syncBroadcastChannel = null;
+  let _lastLocalPublishedCloudSignalId = '';
+
   function getSyncChannel() {
     if (!syncBroadcastChannel && typeof BroadcastChannel !== 'undefined') {
       try {
@@ -3053,7 +3320,9 @@
       timestamp: new Date().toISOString(),
       triggeredBy: payload?.triggeredBy || 'Distribusi MP',
       totalMp: payload?.totalMp || (masterSnapshot ? masterSnapshot.length : 0),
-      changes: payload?.changes || {}
+      changes: payload?.changes || {},
+      unassignedAlert: payload?.unassignedAlert || null,
+      clearedAlertNik: payload?.clearedAlertNik || null
     };
 
     try {
@@ -3072,6 +3341,18 @@
         window.parent.postMessage({ type: 'mpSyncSignal', event: eventObj, masterPool: masterSnapshot }, targetOrigin);
       }
     } catch (_e) { /* ignore */ }
+
+    // Publish cross-device realtime signal via Firestore app_sync/master_mp
+    if (!payload?.skipCloudSignal && global.FirebaseTargetSync && typeof global.FirebaseTargetSync.publishMasterSyncSignal === 'function') {
+      try {
+        _lastLocalPublishedCloudSignalId = eventObj.id;
+        await global.FirebaseTargetSync.publishMasterSyncSignal({
+          signalId: eventObj.id,
+          reason: eventObj.triggeredBy,
+          updatedBy: eventObj.triggeredBy
+        });
+      } catch (_e) { /* ignore offline */ }
+    }
 
     if (hasApiBackend()) {
       try {
@@ -3119,7 +3400,7 @@
       }
     };
 
-    const baseIntervalMs = Number(opts.intervalMs) || (ctrl.mode === 'line' ? 12000 : 22000);
+    const baseIntervalMs = Number(opts.intervalMs) || (ctrl.mode === 'line' ? 10000 : 8000);
 
     function emitToListeners(detail) {
       ctrl.listeners.forEach(fn => {
@@ -3129,12 +3410,12 @@
 
     async function runPollCycle(force) {
       if (ctrl.stopped || ctrl.running) return;
-      if (_gsheetPostInFlightCount > 0 || (Date.now() - _lastGsheetWriteFinishedAt < 10000)) return;
+      if (!force && (_gsheetPostInFlightCount > 0 || (Date.now() - _lastGsheetWriteFinishedAt < 10000))) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
       const nowMs = Date.now();
-      if (!force && nowMs - ctrl.lastProbeAt < 4000) return;
+      if (!force && nowMs - ctrl.lastProbeAt < 3500) return;
 
       ctrl.running = true;
       ctrl.lastProbeAt = nowMs;
@@ -3148,30 +3429,36 @@
           const m = active.month;
           const ymKey = `${canon}_${y}_${pad2(m)}`;
 
+          const masterBefore = fnv1aHash(JSON.stringify(getMasterPool()));
+          ctrl.hashes.master = masterBefore;
+
           let absRes = null;
           let achRes = null;
+          let pulledMaster = null;
+
+          // Pull Master MP EVERY cycle alongside Attendance & Achievement for realtime Database MP updates without refresh
           const results = await Promise.allSettled([
             gsheetGet('abs', { action: 'getAttendance', year: y, month: m, line: canon }, DEFAULT_GSHEET_ABS_URL),
-            gsheetGet('ach', { action: 'getAchievements', year: y, month: m, line: canon }, DEFAULT_GSHEET_ACH_URL)
+            gsheetGet('ach', { action: 'getAchievements', year: y, month: m, line: canon }, DEFAULT_GSHEET_ACH_URL),
+            fetchMasterManpowerFromGsheets({ force: true })
           ]);
           if (results[0].status === 'fulfilled') absRes = results[0].value;
           if (results[1].status === 'fulfilled') achRes = results[1].value;
+          if (results[2].status === 'fulfilled') pulledMaster = results[2].value;
 
           let masterChanged = false;
           let updatedMaster = null;
-          if (ctrl.cycleCount % 3 === 1 || getMasterPool().length === 0) {
-            try {
-              const masterBefore = fnv1aHash(JSON.stringify(getMasterPool()));
-              ctrl.hashes.master = masterBefore;
-              const pulled = await fetchMasterManpowerFromGsheets();
-              const masterAfter = fnv1aHash(JSON.stringify(pulled));
-              if (masterAfter !== masterBefore) {
-                ctrl.hashes.master = masterAfter;
-                masterChanged = true;
-                updatedMaster = pulled;
-                try { validateAndMigrateAllLines(pulled); } catch (_e) { /* ignore */ }
-              }
-            } catch (_e) { /* ignore transient master error */ }
+          if (Array.isArray(pulledMaster) && pulledMaster.length > 0) {
+            const masterAfter = fnv1aHash(JSON.stringify(pulledMaster));
+            if (masterAfter !== masterBefore) {
+              ctrl.hashes.master = masterAfter;
+              masterChanged = true;
+              updatedMaster = pulledMaster;
+              try {
+                validateAndMigrateAllLines(pulledMaster);
+                reconcileUnassignedAlertsWithMaster(pulledMaster);
+              } catch (_e) { /* ignore */ }
+            }
           }
 
           let absChanged = false;
@@ -3215,20 +3502,25 @@
               absChanged,
               achChanged,
               masterPool: updatedMaster,
+              lineRoster: masterChanged ? loadLineRoster(canon) : null,
+              achRoster: masterChanged ? loadAchievementLineRoster(canon) : null,
               attendanceStore: parsedAbs,
               achievementStore: parsedAch
             });
           }
           ctrl.backoffMs = 0;
         } else {
-          // Master pool lightweight probe
+          // Master pool realtime probe (Distribusi MP, Portal, Dossier Terpadu)
           const prevHash = fnv1aHash(JSON.stringify(getMasterPool()));
           ctrl.hashes.master = prevHash;
-          const pulled = await fetchMasterManpowerFromGsheets();
+          const pulled = await fetchMasterManpowerFromGsheets({ force: true });
           const nextHash = fnv1aHash(JSON.stringify(pulled));
           if (nextHash !== prevHash) {
             ctrl.hashes.master = nextHash;
-            try { validateAndMigrateAllLines(pulled); } catch (_e) { /* ignore */ }
+            try {
+              validateAndMigrateAllLines(pulled);
+              reconcileUnassignedAlertsWithMaster(pulled);
+            } catch (_e) { /* ignore */ }
             emitToListeners({
               id: `CLOUD_MASTER_${Date.now()}`,
               source: 'smart-cloud-sync',
@@ -3239,7 +3531,7 @@
           ctrl.backoffMs = 0;
         }
       } catch (_err) {
-        ctrl.backoffMs = Math.min(45000, ctrl.backoffMs ? ctrl.backoffMs * 2 : baseIntervalMs);
+        ctrl.backoffMs = Math.min(40000, ctrl.backoffMs ? ctrl.backoffMs * 2 : baseIntervalMs);
       } finally {
         ctrl.running = false;
         scheduleNext();
@@ -3249,7 +3541,7 @@
     function scheduleNext() {
       if (ctrl.stopped) return;
       if (ctrl.timerId) clearTimeout(ctrl.timerId);
-      const delay = Math.max(8000, ctrl.backoffMs || baseIntervalMs);
+      const delay = Math.max(6000, ctrl.backoffMs || baseIntervalMs);
       ctrl.timerId = setTimeout(() => runPollCycle(false), delay);
     }
 
@@ -3304,9 +3596,43 @@
       }
     });
 
-    // 3. Realtime sync transport:
-    //    - On Express backend: Server-Sent Events (/api/sync-events), auto-falling back to Smart Cloud Polling if unavailable
-    //    - On Static Hosting (GitHub Pages, etc.): Smart Cloud Polling directly to Google Apps Script (no failing SSE requests!)
+    // 3. Realtime Firestore master_mp sync listener (cross-device instant push without refresh)
+    if (!isEmbeddedChild() && global.FirebaseTargetSync && typeof global.FirebaseTargetSync.subscribeMasterSyncSignal === 'function') {
+      let initializedFirestoreSignal = false;
+      let lastCloudSignalId = '';
+      global.FirebaseTargetSync.subscribeMasterSyncSignal((sig) => {
+        if (!sig || !sig.signalId) return;
+        if (!initializedFirestoreSignal) {
+          initializedFirestoreSignal = true;
+          lastCloudSignalId = sig.signalId;
+          return;
+        }
+        if (sig.signalId === lastCloudSignalId || sig.signalId === _lastLocalPublishedCloudSignalId) return;
+        lastCloudSignalId = sig.signalId;
+
+        if (_smartCloudSyncCtrl && typeof _smartCloudSyncCtrl.triggerNow === 'function') {
+          _smartCloudSyncCtrl.triggerNow();
+        } else {
+          fetchMasterManpowerFromGsheets({ force: true })
+            .then((pulled) => {
+              if (Array.isArray(pulled) && pulled.length > 0) {
+                validateAndMigrateAllLines(pulled);
+                reconcileUnassignedAlertsWithMaster(pulled);
+                dispatch({
+                  id: `FS_MASTER_${sig.signalId}`,
+                  source: 'smart-cloud-sync',
+                  triggeredBy: sig.updatedBy || sig.reason || 'Cloud Sync',
+                  masterChanged: true,
+                  masterPool: pulled
+                });
+              }
+            })
+            .catch(() => {});
+        }
+      });
+    }
+
+    // 4. Realtime Smart Cloud Polling directly to Google Apps Script Database MP (catches direct edits in Google Sheets!)
     const startCloudFallback = () => {
       if (opts.disableCloudPoll || isEmbeddedChild()) return;
       startSmartCloudSync({
@@ -3316,6 +3642,9 @@
         onUpdate: (ev) => dispatch(ev)
       });
     };
+
+    // Always run Smart Cloud Polling (on both static hosting AND Node.js) so direct edits in Google Sheets Database MP are applied live without refresh!
+    startCloudFallback();
 
     if (hasApiBackend() && typeof EventSource !== 'undefined') {
       try {
@@ -3331,14 +3660,9 @@
           if (es.readyState === 2 || sseErrors >= 2) {
             try { es.close(); } catch (_err) { /* ignore */ }
             _apiBackendAvailable = false;
-            startCloudFallback();
           }
         };
-      } catch (e) {
-        startCloudFallback();
-      }
-    } else {
-      startCloudFallback();
+      } catch (_e) { /* ignore */ }
     }
   }
 
@@ -3348,6 +3672,7 @@
       if (Array.isArray(ev.masterPool) && ev.masterPool.length > 0 && !ev.masterChanged) {
         try {
           validateAndMigrateAllLines(ev.masterPool);
+          reconcileUnassignedAlertsWithMaster(ev.masterPool);
         } catch (_e) { /* ignore */ }
       }
 
@@ -4098,6 +4423,7 @@
     parseFlexibleDate,
     isLineMatch,
     canonicalLineName,
+    isValidProductionLine,
     resolveMpCanonicalLine,
     getLineCode,
     gsheetGet,
@@ -4107,6 +4433,7 @@
     getActiveGsheetMonth,
     setActiveGsheetMonth,
     fetchMasterManpowerFromGsheets,
+    pushMasterManpowerToGsheets,
     parseAttendanceResponse,
     parseAchievementResponse,
     hasNonEmptyMonthData,
@@ -4151,6 +4478,14 @@
     rejectMigrationAuditItem,
     migrateMpRecordsAcrossLines,
     validateAndMigrateAllLines,
+    getUnassignedAlertKey,
+    getUnassignedMpAlerts,
+    saveUnassignedMpAlerts,
+    reportUnassignedMp,
+    clearUnassignedMpAlert,
+    reconcileUnassignedAlertsWithMaster,
+    syncUnassignedAlertsFromCloud,
+    subscribeUnassignedAlertsCloud,
     broadcastSyncSignal,
     subscribeSyncSignal,
     mountSyncBanner,

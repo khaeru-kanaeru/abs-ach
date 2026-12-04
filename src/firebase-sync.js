@@ -301,6 +301,235 @@ function subscribeAllLineTargets(onLineUpdate, onError) {
   };
 }
 
+let cachedMasterSyncVersion = 0;
+let cachedUnassignedAlertsVersion = 0;
+
+function sanitizeUnassignedAlertEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const nik = String(raw.nik || '').trim().slice(0, 48);
+  if (!nik) return null;
+  return {
+    nik,
+    name: String(raw.name || nik).trim().slice(0, 100),
+    fromLine: String(raw.fromLine || '').trim().slice(0, 32),
+    section: String(raw.section || '-').trim().slice(0, 64),
+    shift: String(raw.shift || '').trim().slice(0, 24),
+    removedAt: String(raw.removedAt || new Date().toISOString()).trim().slice(0, 40),
+    note: String(raw.note || 'Dikeluarkan dari Line (Absensi & Achievements) dan tidak memiliki Line lain.').trim().slice(0, 200)
+  };
+}
+
+function sanitizeUnassignedAlertsMap(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out;
+  const keys = Object.keys(rawMap).slice(0, 200);
+  for (const k of keys) {
+    const cleanKey = String(k || '').trim().slice(0, 64);
+    if (!cleanKey) continue;
+    const item = sanitizeUnassignedAlertEntry(rawMap[k]);
+    if (item) out[cleanKey] = item;
+  }
+  return out;
+}
+
+async function publishMasterSyncSignal(meta) {
+  const path = 'app_sync/master_mp';
+  const docRef = doc(db, 'app_sync', 'master_mp');
+  let prevVersion = cachedMasterSyncVersion || 0;
+  if (!prevVersion) {
+    try {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        const d = snap.data() || {};
+        prevVersion = Number.isFinite(Number(d.version)) ? Number(d.version) : 1;
+      }
+    } catch (_e) {
+      prevVersion = 0;
+    }
+  }
+  const nextVersion = prevVersion + 1;
+  const signalId = String((meta && meta.signalId) || `MSYNC_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).trim().slice(0, 80);
+  const reason = String((meta && meta.reason) || 'Master MP diperbarui').trim().slice(0, 160) || 'Master MP diperbarui';
+  const updatedBy = String((meta && meta.updatedBy) || 'Monitoring App').trim().slice(0, 80) || 'Monitoring App';
+
+  const payload = {
+    signalId,
+    reason,
+    updatedBy,
+    version: nextVersion,
+    updatedAt: serverTimestamp()
+  };
+
+  try {
+    await setDoc(docRef, payload);
+    cachedMasterSyncVersion = nextVersion;
+    return { ok: true, signalId, reason, updatedBy, version: nextVersion };
+  } catch (error) {
+    handleFirestoreError(error, prevVersion > 0 ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+function subscribeMasterSyncSignal(onUpdate, onError) {
+  const path = 'app_sync/master_mp';
+  const docRef = doc(db, 'app_sync', 'master_mp');
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (!snap || !snap.exists()) return;
+      const d = snap.data() || {};
+      const version = Number.isFinite(Number(d.version)) ? Number(d.version) : 1;
+      cachedMasterSyncVersion = Math.max(cachedMasterSyncVersion, version);
+      let updatedAtIso = null;
+      if (d.updatedAt && typeof d.updatedAt.toDate === 'function') {
+        updatedAtIso = d.updatedAt.toDate().toISOString();
+      }
+      if (typeof onUpdate === 'function') {
+        onUpdate({
+          signalId: String(d.signalId || ''),
+          reason: String(d.reason || ''),
+          updatedBy: String(d.updatedBy || ''),
+          version,
+          updatedAtIso,
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites
+        });
+      }
+    },
+    (error) => {
+      if (typeof onError === 'function') onError(error);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (_ignored) { /* logged */ }
+    }
+  );
+}
+
+async function fetchUnassignedAlerts(options) {
+  const path = 'app_sync/unassigned_alerts';
+  const docRef = doc(db, 'app_sync', 'unassigned_alerts');
+  try {
+    const snap = options && options.forceServer ? await getDocFromServer(docRef) : await getDoc(docRef);
+    if (!snap.exists()) {
+      return { exists: false, alerts: {}, version: 0, updatedAtIso: null, updatedBy: null };
+    }
+    const d = snap.data() || {};
+    const alerts = sanitizeUnassignedAlertsMap(d.alerts);
+    const version = Number.isFinite(Number(d.version)) && Number(d.version) >= 1 ? Number(d.version) : 1;
+    cachedUnassignedAlertsVersion = Math.max(cachedUnassignedAlertsVersion, version);
+    let updatedAtIso = null;
+    if (d.updatedAt && typeof d.updatedAt.toDate === 'function') {
+      updatedAtIso = d.updatedAt.toDate().toISOString();
+    }
+    return {
+      exists: true,
+      alerts,
+      version,
+      updatedAtIso,
+      updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : null
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+async function saveUnassignedAlerts(alertsMap, meta) {
+  const path = 'app_sync/unassigned_alerts';
+  const docRef = doc(db, 'app_sync', 'unassigned_alerts');
+  let prevVersion = cachedUnassignedAlertsVersion || 0;
+  if (!prevVersion) {
+    try {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        const d = snap.data() || {};
+        prevVersion = Number.isFinite(Number(d.version)) ? Number(d.version) : 1;
+      }
+    } catch (_e) {
+      prevVersion = 0;
+    }
+  }
+  const nextVersion = prevVersion + 1;
+  const updatedBy = String((meta && meta.updatedBy) || 'Monitoring Line').trim().slice(0, 80) || 'Monitoring Line';
+  const cleanAlerts = sanitizeUnassignedAlertsMap(alertsMap);
+
+  const payload = {
+    alerts: cleanAlerts,
+    updatedBy,
+    version: nextVersion,
+    updatedAt: serverTimestamp()
+  };
+
+  try {
+    await setDoc(docRef, payload);
+    cachedUnassignedAlertsVersion = nextVersion;
+    return { ok: true, alerts: cleanAlerts, version: nextVersion, updatedBy };
+  } catch (error) {
+    handleFirestoreError(error, prevVersion > 0 ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+async function upsertUnassignedAlert(key, alertEntry, meta) {
+  const current = await fetchUnassignedAlerts({ forceServer: true }).catch(() => ({ alerts: {} }));
+  const next = { ...(current && current.alerts ? current.alerts : {}) };
+  const cleanKey = String(key || (alertEntry && alertEntry.nik) || '').trim().slice(0, 64);
+  const cleanItem = sanitizeUnassignedAlertEntry(alertEntry);
+  if (!cleanKey || !cleanItem) return { ok: false };
+  next[cleanKey] = cleanItem;
+  return saveUnassignedAlerts(next, meta);
+}
+
+async function removeUnassignedAlertsByKeys(keysToRemove, meta) {
+  const keys = Array.isArray(keysToRemove) ? keysToRemove.map(k => String(k || '').trim()).filter(Boolean) : [];
+  if (keys.length === 0) return { ok: true, changed: false };
+  const current = await fetchUnassignedAlerts({ forceServer: true }).catch(() => ({ alerts: {} }));
+  const next = { ...(current && current.alerts ? current.alerts : {}) };
+  let changed = false;
+  keys.forEach(k => {
+    if (Object.prototype.hasOwnProperty.call(next, k)) {
+      delete next[k];
+      changed = true;
+    }
+  });
+  if (!changed) return { ok: true, changed: false, alerts: next };
+  const res = await saveUnassignedAlerts(next, meta);
+  return { ...res, changed: true };
+}
+
+function subscribeUnassignedAlerts(onUpdate, onError) {
+  const path = 'app_sync/unassigned_alerts';
+  const docRef = doc(db, 'app_sync', 'unassigned_alerts');
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (!snap || !snap.exists()) {
+        if (typeof onUpdate === 'function') {
+          onUpdate({ exists: false, alerts: {}, version: 0, fromCache: snap ? snap.metadata.fromCache : false });
+        }
+        return;
+      }
+      const d = snap.data() || {};
+      const alerts = sanitizeUnassignedAlertsMap(d.alerts);
+      const version = Number.isFinite(Number(d.version)) ? Number(d.version) : 1;
+      cachedUnassignedAlertsVersion = Math.max(cachedUnassignedAlertsVersion, version);
+      if (typeof onUpdate === 'function') {
+        onUpdate({
+          exists: true,
+          alerts,
+          version,
+          updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : null,
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites
+        });
+      }
+    },
+    (error) => {
+      if (typeof onError === 'function') onError(error);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (_ignored) { /* logged */ }
+    }
+  );
+}
+
 if (typeof window !== 'undefined') {
   window.FirebaseTargetSync = {
     CANONICAL_LINES,
@@ -311,6 +540,13 @@ if (typeof window !== 'undefined') {
     saveLineTarget,
     subscribeLineTarget,
     subscribeAllLineTargets,
+    publishMasterSyncSignal,
+    subscribeMasterSyncSignal,
+    fetchUnassignedAlerts,
+    saveUnassignedAlerts,
+    upsertUnassignedAlert,
+    removeUnassignedAlertsByKeys,
+    subscribeUnassignedAlerts,
     testConnection
   };
 }

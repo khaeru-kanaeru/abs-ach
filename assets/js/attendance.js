@@ -686,12 +686,11 @@
           </div>
 
           <div class="confirm-banner hidden" id="deleteConfirmBanner" style="flex-wrap:wrap;">
-            <span>Keluarkan <strong id="deleteTargetName"></strong> dari daftar line ini? Data historis tetap tersimpan.</span>
+            <span>Pilih tindakan untuk <strong id="deleteTargetName"></strong> di Line ${C.escapeHtml(ACTIVE_LINE)}:</span>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               <button type="button" class="btn btn-sm" id="btnCancelDeleteMp">Batal</button>
-              <button type="button" class="btn btn-sm" style="background:#fff;color:#b91c1c;border-color:#fca5a5;" id="btnExecDeleteAbs">Absensi Saja</button>
-              <button type="button" class="btn btn-sm" style="background:#fff;color:#4338ca;border-color:#c7d2fe;" id="btnExecDeleteAch">Achievements Saja</button>
-              <button type="button" class="btn btn-sm" style="background:#dc2626;color:#fff;border-color:#dc2626;" id="btnExecDeleteBoth">Keduanya</button>
+              <button type="button" class="btn btn-sm" style="background:#fff;color:#4338ca;border-color:#c7d2fe;" id="btnExecMakeIndirect" title="Ubah proses menjadi INDIRECT dan keluarkan dari Achievements saja (tetap tampil di Absensi)">Jadikan Indirect (Keluarkan dari achievements saja)</button>
+              <button type="button" class="btn btn-sm" style="background:#dc2626;color:#fff;border-color:#dc2626;" id="btnExecRemoveLine" title="Keluarkan dari Absensi &amp; Achievements line ini dan kirim pemberitahuan ke Distribusi MP">Keluarkan dari Line</button>
             </div>
           </div>
 
@@ -2527,82 +2526,171 @@
       document.getElementById('deleteTargetName').textContent = btn.dataset.name;
       document.getElementById('deleteConfirmBanner').classList.remove('hidden');
     });
-    function executeScopedDeleteMp(scope) {
+    async function executeLineRemovalAction(actionType) {
       if (!pendingDeleteNik) return;
       const targetNik = pendingDeleteNik;
       const targetNorm = C.normalizeNikKey(targetNik);
       const mpObj = findMpByNik(lineManpowerList, targetNik) || findMpByNik(masterManpowerPool, targetNik);
       const isTarget = (m) => m && (m.nik === targetNik || (targetNorm && C.normalizeNikKey(m.nik) === targetNorm));
+      const mpDisplayName = (mpObj && mpObj.name) || targetNik;
 
-      let updatedAbs = null;
-      let updatedAch = null;
-
-      if (scope === 'abs' || scope === 'both') {
-        // Materialize separate Achievements roster first if it hasn't been persisted independently yet
-        const achKey = `line_mp_ach_${C.canonicalLineName(ACTIVE_LINE) || ACTIVE_LINE}`;
-        if (scope === 'abs' && !C.safeGetItem(achKey)) {
-          C.saveAchievementLineRoster(ACTIVE_LINE, C.loadAchievementLineRoster(ACTIVE_LINE));
-        }
-        C.excludeMpFromModule(ACTIVE_LINE, 'abs', mpObj || targetNik);
-        lineManpowerList = lineManpowerList.filter(m => !isTarget(m));
-        C.saveLineRoster(ACTIVE_LINE, lineManpowerList);
-        updatedAbs = lineManpowerList;
-      }
-
-      if (scope === 'ach' || scope === 'both') {
+      if (actionType === 'indirect') {
+        // Jadikan Indirect (Keluarkan dari achievements saja, tetap aktif di Absensi)
         C.excludeMpFromModule(ACTIVE_LINE, 'ach', mpObj || targetNik);
         const curAch = C.loadAchievementLineRoster(ACTIVE_LINE);
-        updatedAch = curAch.filter(m => !isTarget(m));
+        const updatedAch = curAch.filter(m => !isTarget(m));
+        C.saveAchievementLineRoster(ACTIVE_LINE, updatedAch);
+
+        lineManpowerList = lineManpowerList.map(m =>
+          isTarget(m) ? C.normalizeMpRecord({ ...m, proses: 'INDIRECT', kategori: 'INDIRECT' }) : m
+        );
+        C.saveLineRoster(ACTIVE_LINE, lineManpowerList);
+
+        const latestPool = C.getMasterPool();
+        if (latestPool.length > 0) masterManpowerPool = latestPool;
+        masterManpowerPool = masterManpowerPool.map(m =>
+          isTarget(m) ? C.normalizeMpRecord({ ...m, proses: 'INDIRECT', kategori: 'INDIRECT' }) : m
+        );
+        masterManpowerPool = C.saveMasterPool(masterManpowerPool);
+
+        notifyParent({
+          type: 'rosterUpdated',
+          sourceModule: 'abs',
+          scope: 'both',
+          excludedScope: 'ach',
+          excludedNik: targetNik,
+          line: ACTIVE_LINE,
+          lineRoster: lineManpowerList,
+          achRoster: updatedAch,
+          masterPool: masterManpowerPool
+        });
+
+        C.showToast(`${mpDisplayName} dijadikan INDIRECT (dikeluarkan dari Achievements saja, tetap aktif di Absensi).`);
+        cancelDeleteMp();
+        populateSectionDropdowns();
+        renderMpManagementList();
+        renderTable();
+
+        const pushRes = await C.pushMasterManpowerToGsheets(masterManpowerPool, `Jadikan Indirect ${mpDisplayName} (${ACTIVE_LINE})`).catch(err => ({ ok: false, error: err?.message }));
+        if (pushRes && pushRes.ok === false) {
+          C.showToast(`Perubahan lokal tersimpan, tetapi gagal update Database MP GSheets: ${pushRes.error || 'Error koneksi'}`);
+        }
+        await C.broadcastSyncSignal({
+          triggeredBy: `Line ${ACTIVE_LINE} (Jadikan Indirect ${mpDisplayName})`,
+          totalMp: masterManpowerPool.length,
+          masterPool: masterManpowerPool
+        }).catch(() => {});
+        return;
+      }
+
+      // Keluarkan dari Line (Hapus dari Absensi & Achievements + Notifikasi Distribusi MP)
+      C.excludeMpFromModule(ACTIVE_LINE, 'both', mpObj || targetNik);
+      lineManpowerList = lineManpowerList.filter(m => !isTarget(m));
+      C.saveLineRoster(ACTIVE_LINE, lineManpowerList);
+
+      const curAch = C.loadAchievementLineRoster(ACTIVE_LINE);
+      const updatedAch = curAch.filter(m => !isTarget(m));
+      C.saveAchievementLineRoster(ACTIVE_LINE, updatedAch);
+
+      const latestPool = C.getMasterPool();
+      if (latestPool.length > 0) masterManpowerPool = latestPool;
+      masterManpowerPool = masterManpowerPool.map(m =>
+        isTarget(m)
+          ? C.normalizeMpRecord({ ...m, line: '', explicitLine: true, unassignedFromLine: ACTIVE_LINE })
+          : m
+      );
+      masterManpowerPool = C.saveMasterPool(masterManpowerPool);
+
+      const alertEntry = await C.reportUnassignedMp(
+        mpObj || { nik: targetNik, name: mpDisplayName },
+        ACTIVE_LINE
+      );
+
+      notifyParent({
+        type: 'rosterUpdated',
+        sourceModule: 'abs',
+        scope: 'both',
+        excludedScope: 'both',
+        excludedNik: targetNik,
+        line: ACTIVE_LINE,
+        lineRoster: lineManpowerList,
+        achRoster: updatedAch,
+        masterPool: masterManpowerPool
+      });
+
+      C.showToast(`${mpDisplayName} dikeluarkan dari Line ${ACTIVE_LINE} (Absensi & Achievements). Pemberitahuan dikirim ke Distribusi MP.`);
+      cancelDeleteMp();
+      populateSectionDropdowns();
+      renderMpManagementList();
+      renderTable();
+
+      const pushRes = await C.pushMasterManpowerToGsheets(masterManpowerPool, `Keluarkan ${mpDisplayName} dari Line ${ACTIVE_LINE}`).catch(err => ({ ok: false, error: err?.message }));
+      if (pushRes && pushRes.ok === false) {
+        C.showToast(`Perubahan lokal tersimpan, tetapi gagal update Database MP GSheets: ${pushRes.error || 'Error koneksi'}`);
+      }
+      await C.broadcastSyncSignal({
+        triggeredBy: `Line ${ACTIVE_LINE} (Keluarkan dari Line: ${mpDisplayName})`,
+        totalMp: masterManpowerPool.length,
+        masterPool: masterManpowerPool,
+        unassignedAlert: alertEntry
+      }).catch(() => {});
+    }
+
+    document.getElementById('btnCancelDeleteMp').addEventListener('click', cancelDeleteMp);
+    document.getElementById('btnExecMakeIndirect').addEventListener('click', () => executeLineRemovalAction('indirect'));
+    document.getElementById('btnExecRemoveLine').addEventListener('click', () => executeLineRemovalAction('remove_line'));
+
+    document.getElementById('gdocsMpContainer').addEventListener('click', async (e) => {
+      const btn = e.target.closest('.btn-add-mp');
+      if (!btn) return;
+      const nik = btn.dataset.nik;
+      const latestPool = C.getMasterPool();
+      if (latestPool.length > 0) masterManpowerPool = latestPool;
+      const mp = findMpByNik(masterManpowerPool, nik);
+      if (!mp) return;
+      const targetNorm = C.normalizeNikKey(mp.nik);
+      const isTarget = (m) => m && (m.nik === mp.nik || (targetNorm && C.normalizeNikKey(m.nik) === targetNorm));
+      C.unexcludeMpFromModule(ACTIVE_LINE, 'both', mp);
+      const selShift = document.getElementById(`addShift_${nik}`)?.value || mp.shift;
+      const updatedMp = C.normalizeMpRecord({ ...mp, line: ACTIVE_LINE, explicitLine: true, shift: selShift });
+      lineManpowerList.push(updatedMp);
+      lineManpowerList.sort((a, b) => a.shift.localeCompare(b.shift) || a.name.localeCompare(b.name));
+      C.saveLineRoster(ACTIVE_LINE, lineManpowerList);
+
+      masterManpowerPool = masterManpowerPool.map(m => (isTarget(m) ? updatedMp : m));
+      masterManpowerPool = C.saveMasterPool(masterManpowerPool);
+      C.clearUnassignedMpAlert(updatedMp, { updatedBy: `Line ${ACTIVE_LINE}` }).catch(() => {});
+
+      let updatedAch = C.loadAchievementLineRoster(ACTIVE_LINE);
+      if (String(updatedMp.proses || 'DIRECT').toUpperCase() === 'DIRECT' && !updatedAch.some(isTarget)) {
+        updatedAch = [...updatedAch, updatedMp].sort((a, b) => a.shift.localeCompare(b.shift) || a.name.localeCompare(b.name));
         C.saveAchievementLineRoster(ACTIVE_LINE, updatedAch);
       }
 
       notifyParent({
         type: 'rosterUpdated',
         sourceModule: 'abs',
-        scope,
-        excludedNik: targetNik,
-        line: ACTIVE_LINE,
-        lineRoster: updatedAbs || undefined,
-        achRoster: updatedAch || undefined,
-        masterPool: masterManpowerPool
-      });
-
-      const scopeLabel = scope === 'abs' ? 'Absensi saja' : scope === 'ach' ? 'Achievements saja' : 'Absensi & Achievements';
-      C.showToast(`${(mpObj && mpObj.name) || targetNik} dikeluarkan dari ${scopeLabel}.`);
-      cancelDeleteMp();
-      populateSectionDropdowns();
-      renderMpManagementList();
-      renderTable();
-    }
-
-    document.getElementById('btnCancelDeleteMp').addEventListener('click', cancelDeleteMp);
-    document.getElementById('btnExecDeleteAbs').addEventListener('click', () => executeScopedDeleteMp('abs'));
-    document.getElementById('btnExecDeleteAch').addEventListener('click', () => executeScopedDeleteMp('ach'));
-    document.getElementById('btnExecDeleteBoth').addEventListener('click', () => executeScopedDeleteMp('both'));
-
-    document.getElementById('gdocsMpContainer').addEventListener('click', (e) => {
-      const btn = e.target.closest('.btn-add-mp');
-      if (!btn) return;
-      const nik = btn.dataset.nik;
-      const mp = findMpByNik(masterManpowerPool, nik);
-      if (!mp) return;
-      C.unexcludeMpFromModule(ACTIVE_LINE, 'abs', mp);
-      const selShift = document.getElementById(`addShift_${nik}`)?.value || mp.shift;
-      lineManpowerList.push({ ...mp, shift: selShift });
-      lineManpowerList.sort((a, b) => a.shift.localeCompare(b.shift) || a.name.localeCompare(b.name));
-      C.saveLineRoster(ACTIVE_LINE, lineManpowerList);
-      notifyParent({
-        type: 'rosterUpdated',
-        sourceModule: 'abs',
-        scope: 'abs',
+        scope: 'both',
         addedNik: mp.nik,
         line: ACTIVE_LINE,
         lineRoster: lineManpowerList,
+        achRoster: updatedAch,
         masterPool: masterManpowerPool
       });
       populateSectionDropdowns();
       renderGdocsPoolList();
       renderTable();
+
+      const pushRes = await C.pushMasterManpowerToGsheets(masterManpowerPool, `Tambah ${updatedMp.name} ke Line ${ACTIVE_LINE}`).catch(err => ({ ok: false, error: err?.message }));
+      if (pushRes && pushRes.ok === false) {
+        C.showToast(`MP ditambahkan lokal, tetapi gagal update Database MP GSheets: ${pushRes.error || 'Error koneksi'}`);
+      }
+      await C.broadcastSyncSignal({
+        triggeredBy: `Line ${ACTIVE_LINE} (Tambah MP ${updatedMp.name})`,
+        totalMp: masterManpowerPool.length,
+        masterPool: masterManpowerPool,
+        clearedAlertNik: updatedMp.nik
+      }).catch(() => {});
     });
 
     document.getElementById('btnSaveManualNik').addEventListener('click', () => {
@@ -2677,7 +2765,12 @@
         if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
           C.saveMasterPool(msg.masterPool);
           masterManpowerPool = C.getMasterPool();
-          initDefaultLineManpower([]);
+          if (Array.isArray(msg.lineRoster)) {
+            C.saveLineRoster(ACTIVE_LINE, msg.lineRoster);
+            lineManpowerList = C.loadLineRoster(ACTIVE_LINE);
+          } else {
+            initDefaultLineManpower([]);
+          }
         }
         if (msg.year && msg.month && msg.attendanceStore) {
           C.saveMonthStore('attendance', ACTIVE_LINE, msg.year, msg.month, msg.attendanceStore);
@@ -2687,6 +2780,11 @@
         renderTable();
         if (activeView === 'charts') renderDashboardCharts();
         if (activeView === 'dossier') renderDossierTable();
+        const mpModal = document.getElementById('mpManagementModal');
+        if (mpModal && !mpModal.classList.contains('hidden')) {
+          renderMpManagementList();
+          renderGdocsPoolList();
+        }
       } else if (msg.type === 'forceRefreshedFromCloud') {
         monthDataCache = {};
         if (Array.isArray(msg.masterPool) && msg.masterPool.length > 0) {
@@ -2722,7 +2820,8 @@
         if (bulkEl && !bulkEl.classList.contains('hidden')) renderBulkEditTable();
       } else if (msg.type === 'refreshRoster') {
         const appliesToAbs = !msg.scope || msg.scope === 'abs' || msg.scope === 'both';
-        if (msg.excludedNik && appliesToAbs) {
+        const exclAppliesToAbs = !msg.excludedScope || msg.excludedScope === 'abs' || msg.excludedScope === 'both';
+        if (msg.excludedNik && exclAppliesToAbs) {
           C.excludeMpFromModule(ACTIVE_LINE, 'abs', msg.excludedNik);
         }
         if (msg.addedNik && appliesToAbs) {
@@ -2783,7 +2882,8 @@
     }
   }
 
-  function reloadFromUnifiedStorage(silent) {
+  function reloadFromUnifiedStorage(silentOrEvent) {
+    const isSilent = silentOrEvent === true || (silentOrEvent && silentOrEvent.source === 'smart-cloud-sync');
     masterManpowerPool = C.getMasterPool();
     lineManpowerList = C.loadLineRoster(ACTIVE_LINE);
     monthDataCache = {};
@@ -2791,8 +2891,13 @@
     renderTable();
     if (activeView === 'charts') renderDashboardCharts();
     if (activeView === 'dossier') renderDossierTable();
-    if (!silent) {
-      C.showToast(`Line ${ACTIVE_LINE} telah diperbarui sesuai Distribusi MP terbaru (data historis aman).`);
+    const mpModal = document.getElementById('mpManagementModal');
+    if (mpModal && !mpModal.classList.contains('hidden')) {
+      renderMpManagementList();
+      renderGdocsPoolList();
+    }
+    if (!isSilent) {
+      C.showToast(`Line ${ACTIVE_LINE} telah diperbarui sesuai Database MP terbaru (data historis aman).`);
     }
   }
 
